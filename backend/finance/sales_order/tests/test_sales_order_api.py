@@ -551,7 +551,7 @@ def test_create_sales_order(
         format="json",
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 201, response.data
     assert response.data["company"] == company.id
     assert response.data["customer"] == customer.id
     assert response.data["quotation"] == quotation.id
@@ -607,7 +607,7 @@ def test_create_sales_order_with_items(
         format="json",
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 201, response.data
 
     sales_order = SalesOrder.objects.get(
         company=company,
@@ -651,7 +651,7 @@ def test_create_sales_order_auto_prefills_company_and_customer(
         format="json",
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 201, response.data
     assert response.data["company"] == company.id
     assert response.data["customer"] == customer.id
 
@@ -2054,6 +2054,106 @@ def test_customer_sales_order_summary_empty(
 
 
 # ============================================================
+# SALES ORDER WITHOUT QUOTATION (DIRECT ORDER)
+# ============================================================
+
+@pytest.mark.django_db
+def test_create_sales_order_without_quotation(
+    authenticated_client,
+    company,
+    customer,
+    warehouse,
+    product,
+):
+    payload = {
+        "customer": customer.id,
+        "company": company.id,
+        "warehouse": warehouse.id,
+        "order_date": "2026-11-25",
+        "delivery_date": "2026-11-30",
+        "payment_terms": "net_30",
+        "items": [
+            {
+                "product": product.id,
+                "service_name": product.product_name,
+                "description": "Direct item",
+                "quantity": "5.00",
+                "rate": "100.00",
+                "vat_percentage": "15.00",
+            }
+        ],
+    }
+
+    response = authenticated_client.post(
+        SALES_ORDER_URL,
+        payload,
+        format="json",
+    )
+
+    assert response.status_code == 201, response.data
+    data = response.data
+    assert data["quotation"] is None
+    assert data["quote_reference"] == ""
+    assert data["customer"] == customer.id
+    assert len(data["items"]) == 1
+    assert Decimal(str(data["order_value"])) == Decimal("575.00")
+
+    # Creating a second direct sales order without quotation for same customer/company works
+    response2 = authenticated_client.post(
+        SALES_ORDER_URL,
+        payload,
+        format="json",
+    )
+    assert response2.status_code == 201
+    assert response2.data["quotation"] is None
+
+
+@pytest.mark.django_db
+def test_create_sales_order_with_new_customer(
+    authenticated_client,
+    company,
+    warehouse,
+    product,
+):
+    payload = {
+        "customer": None,
+        "customer_name": "Brand New Client FZE",
+        "customer_phone": "+966500000000",
+        "customer_address": "Riyadh, KSA",
+        "company": company.id,
+        "warehouse": warehouse.id,
+        "order_date": "2026-11-25",
+        "delivery_date": "2026-11-30",
+        "payment_terms": "net_30",
+        "items": [
+            {
+                "product": product.id,
+                "service_name": product.product_name,
+                "description": "Direct item",
+                "quantity": "2.00",
+                "rate": "100.00",
+                "vat_percentage": "15.00",
+            }
+        ],
+    }
+
+    response = authenticated_client.post(
+        SALES_ORDER_URL,
+        payload,
+        format="json",
+    )
+
+    assert response.status_code == 201, response.data
+    data = response.data
+    assert data["customer_name"] == "Brand New Client FZE"
+    assert data["customer_phone"] == "+966500000000"
+    assert data["customer_address"] == "Riyadh, KSA"
+    assert data["customer"] is not None  # Auto-created/linked
+
+
+
+
+# ============================================================
 # CUSTOMER SALES ORDER AUTHENTICATION
 # ============================================================
 
@@ -2129,3 +2229,102 @@ def test_other_company_user_customer_summary_is_empty(
     assert Decimal(
         str(data["total_order_amount"])
     ) == Decimal("0")
+
+
+# ============================================================
+# SALES ORDER WITHOUT QUOTATION (DIRECT ORDER)
+# ============================================================
+
+@pytest.mark.django_db
+def test_create_sales_order_without_quotation(
+    authenticated_client,
+    company,
+    customer,
+    warehouse,
+    product,
+):
+    payload = {
+        "customer": customer.id,
+        "company": company.id,
+        "warehouse": warehouse.id,
+        "order_date": "2026-11-25",
+        "delivery_date": "2026-11-30",
+        "payment_terms": "net_30",
+        "items": [
+            {
+                "product": product.id,
+                "service_name": product.product_name,
+                "description": "Direct item",
+                "quantity": "5.00",
+                "rate": "100.00",
+                "vat_percentage": "15.00",
+            }
+        ],
+    }
+
+    response = authenticated_client.post(
+        SALES_ORDER_URL,
+        payload,
+        format="json",
+    )
+
+    assert response.status_code == 201, response.data
+    data = response.data
+    assert data["quotation"] is None
+    assert data["quote_reference"] == ""
+    assert data["customer"] == customer.id
+    assert len(data["items"]) == 1
+    assert Decimal(str(data["order_value"])) == Decimal("575.00")
+
+    # Creating a second direct sales order without quotation for same customer/company works
+    response2 = authenticated_client.post(
+        SALES_ORDER_URL,
+        payload,
+        format="json",
+    )
+    assert response2.status_code == 201
+    assert response2.data["quotation"] is None
+
+
+@pytest.mark.django_db
+def test_create_sales_order_with_new_customer(
+    authenticated_client,
+    company,
+    warehouse,
+    product,
+):
+    payload = {
+        "customer": None,
+        "customer_name": "Brand New Client FZE",
+        "customer_phone": "+966500000000",
+        "customer_address": "Riyadh, KSA",
+        "company": company.id,
+        "warehouse": warehouse.id,
+        "order_date": "2026-11-25",
+        "delivery_date": "2026-11-30",
+        "payment_terms": "net_30",
+        "items": [
+            {
+                "product": product.id,
+                "service_name": product.product_name,
+                "description": "Direct item",
+                "quantity": "2.00",
+                "rate": "100.00",
+                "vat_percentage": "15.00",
+            }
+        ],
+    }
+
+    response = authenticated_client.post(
+        SALES_ORDER_URL,
+        payload,
+        format="json",
+    )
+
+    assert response.status_code == 201, response.data
+    data = response.data
+    assert data["customer_name"] == "Brand New Client FZE"
+    assert data["customer_phone"] == "+966500000000"
+    assert data["customer_address"] == "Riyadh, KSA"
+    assert data["customer"] is not None  # Auto-created/linked
+
