@@ -932,6 +932,9 @@ class EmployeesInMyDepartmentView(APIView):
         except AttributeError:
             return Response({"detail": "No department assigned."}, status=400)
 
+        if not department:
+            return Response({"detail": "No department assigned."}, status=400)
+
         employees = Employee_db.objects.filter(department=department,is_deleted=False)
         count = employees.count()
         serializer = EmployeeSerializer(employees, many=True)
@@ -939,7 +942,9 @@ class EmployeesInMyDepartmentView(APIView):
         # Get department head info
         head = department.department_head  # Assuming ForeignKey to Employee_db
         head_info = {
+            "id": head.id if head else None,
             "name": head.name if head else None,
+            "dob": head.dob.isoformat() if head and head.dob else None,
             "profile_pic": head.profile_pic.url if head and head.profile_pic else None,
         }
 
@@ -952,6 +957,9 @@ class EmployeesInMyDepartmentView(APIView):
         })
 
 # ------------------------profile view for employee
+
+class EmployeeSelfView(APIView):
+    permission_classes = [IsAuthenticated, IsEmployee]
 
     def get(self, request):
         employee = Employee_db.objects.filter(user=request.user, is_deleted=False).first()
@@ -1360,6 +1368,33 @@ class EmployeeMonthlySummaryView(APIView):
         ]
 
         # ---------------------------------------------------
+        # Department Birthdays
+        # ---------------------------------------------------
+
+        days_in_month = calendar.monthrange(year, month)[1]
+        department_birthdays = []
+        dept_filter = Q(department=department)
+        if department.department_head_id:
+            dept_filter |= Q(id=department.department_head_id)
+
+        dept_employees = Employee_db.objects.filter(
+            dept_filter,
+            is_deleted=False,
+            dob__isnull=False,
+            dob__month=month,
+        ).only("id", "name", "dob")
+
+        for dept_emp in dept_employees:
+            bday_day = min(dept_emp.dob.day, days_in_month)
+            bday_date = date(year, month, bday_day)
+            department_birthdays.append({
+                "employee_id": dept_emp.id,
+                "name": dept_emp.name,
+                "date": bday_date.isoformat(),
+                "dob": dept_emp.dob.isoformat(),
+            })
+
+        # ---------------------------------------------------
         # Response
         # ---------------------------------------------------
 
@@ -1391,6 +1426,8 @@ class EmployeeMonthlySummaryView(APIView):
             "company_off_day_name": off_day_name,
             "company_off_day_dates": company_off_day_dates,
             "company_off_day_count": len(company_off_day_dates),
+
+            "department_birthdays": department_birthdays,
         })
 
 
