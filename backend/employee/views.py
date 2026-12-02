@@ -1208,15 +1208,32 @@ class EmployeeMonthlySummaryView(APIView):
 
         today = timezone.now().date()
 
-        year = today.year
-        month = today.month
+        year_param = request.query_params.get("year")
+        month_param = request.query_params.get("month")
 
-        first_day = date(year, month, 1)
-        last_day = date(
-            year,
-            month,
-            calendar.monthrange(year, month)[1]
-        )
+        try:
+            if month_param and "-" in month_param:
+                parsed_year, parsed_month = map(int, month_param.split("-", 1))
+                year = parsed_year
+                month = parsed_month
+            else:
+                year = int(year_param) if year_param else today.year
+                month = int(month_param) if month_param else today.month
+
+            if not (1 <= month <= 12):
+                raise ValueError("Month out of range")
+
+            first_day = date(year, month, 1)
+            last_day = date(
+                year,
+                month,
+                calendar.monthrange(year, month)[1],
+            )
+        except (ValueError, TypeError):
+            return Response(
+                {"error": "Invalid year or month parameter. Use ?year=YYYY&month=M or ?month=YYYY-MM."},
+                status=400,
+            )
 
         all_days = [
             first_day + timedelta(days=i)
@@ -1347,7 +1364,9 @@ class EmployeeMonthlySummaryView(APIView):
         # ---------------------------------------------------
 
         return Response({
-            "month": today.strftime("%B"),
+            "month": first_day.strftime("%B"),
+            "year": year,
+            "month_number": month,
 
             "total_working_days": len(working_days),
             "total_working_days_dates": working_days,
