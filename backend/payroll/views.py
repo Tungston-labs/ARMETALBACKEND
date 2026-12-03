@@ -434,17 +434,32 @@ class EmployeePayslipView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        employee = Employee_db.objects.get(user=request.user)
-        year = request.query_params.get('year')
-        month = request.query_params.get('month')
+        employee = Employee_db.objects.filter(user=request.user).first()
+        if employee is None:
+            print("No employee for user:", request.user.pk, request.user)
+            return Response(
+                {"detail": "No employee profile is linked to this account."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
         queryset = EmployeePayrollRecord.objects.filter(employee=employee)
-        if year:
-            queryset = queryset.filter(year=year)
-        if month:
-            queryset = queryset.filter(month__iexact=month)
 
-        serializer = EmployeePayrollRecordSerializer(queryset, many=True, context={'request': request})
+        year = request.query_params.get('year')
+        month = request.query_params.get('month')
+        try:
+            if year:
+                queryset = queryset.filter(year=int(year))
+            if month:
+                queryset = queryset.filter(month=int(month))
+        except ValueError:
+            return Response(
+                {"detail": "Year and month must be numbers."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer = EmployeePayrollRecordSerializer(
+            queryset, many=True, context={'request': request}
+        )
         return Response(serializer.data)
 
 

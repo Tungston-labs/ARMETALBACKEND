@@ -412,6 +412,9 @@ class EmployeeSerializer(serializers.ModelSerializer):
     def validate_insurance_number(self, value):
         return self._clean(value)
 
+    def validate_contract_number(self, value):     
+        return self._clean(value) 
+    
     def validate_dob(self, value):
         today = date.today()
 
@@ -797,12 +800,17 @@ class EmployeeDocumentSummarySerializer(serializers.ModelSerializer):
     insurance_image_url = serializers.SerializerMethodField()
     id_card_image_url = serializers.SerializerMethodField()
     employee_id = serializers.IntegerField(source='id')
-
+    insurance_number = serializers.CharField(allow_null=True) 
+    contract_number = serializers.CharField(allow_null=True) 
+    employee_code = serializers.CharField(read_only=True, allow_null=True)
+    joining_date = SafeDateField(read_only=True, allow_null=True)
 
     class Meta:
         model = Employee_db
         fields = [
             'employee_id',
+            'employee_code',
+            'joining_date',
             'name',
             'healthcard_number',
             'passport_number',
@@ -814,6 +822,8 @@ class EmployeeDocumentSummarySerializer(serializers.ModelSerializer):
             'contract_urls',
             'insurance_image_url',
             'id_card_image_url',
+             'insurance_number', 
+              'contract_number', 
         ]
 
     def get_work_permit_urls(self, obj):
