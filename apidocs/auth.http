@@ -12,8 +12,8 @@ POST http://127.0.0.1:8000/api/token/
 Content-Type: application/json
 
 {
-  "username": "jesna@gmail.com",
-  "password": "Password@123"
+  "username": "jesna@yopmail.com",
+  "password": "password123"
 }
 
 
@@ -33,8 +33,8 @@ POST http://127.0.0.1:8000/api/token/
 Content-Type: application/json
 
 {
-  "username": "test12@gmail.com",
-  "password": "EMPQ0DOLDU8"
+  "username": "jesna@yopmail.com",
+  "password": "password"
 }
 
 # common logout for super admin,hr comapny,employee
