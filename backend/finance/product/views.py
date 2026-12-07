@@ -1,250 +1,730 @@
-from rest_framework import generics, filters
+
+from django.db import transaction
+from django.db.models import (
+    F,
+    Q,
+    Sum,
+    Count,
+    Case,
+    When,
+    Value,
+    DecimalField,
+)
+from django.db.models.functions import Coalesce
+from django.shortcuts import get_object_or_404
+
+from rest_framework import generics, filters, status
 from rest_framework.views import APIView
-from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from django.db.models import F, Q
-from drf_spectacular.utils import extend_schema, OpenApiResponse, OpenApiParameter, OpenApiTypes
+from rest_framework.exceptions import ValidationError
 
-from .models import Product
-from .serializers import ProductSerializer
+from django_filters.rest_framework import DjangoFilterBackend
+
+from drf_spectacular.utils import (
+    extend_schema,
+    OpenApiResponse,
+    OpenApiParameter,
+    OpenApiTypes,
+)
+
+from .models import Product, ProductBatch
+from .serializers import (
+    ProductSerializer,
+    ProductBatchSerializer,
+)
+
 from shared.pagination import CustomPagination
 
 
+def get_company_product_queryset(user, company_id=None):
+
+    if getattr(user, "is_superadmin", False):
+
+        if company_id:
+            return Product.objects.filter(
+                company_id=company_id
+            )
+
+        return Product.objects.all()
+
+    if getattr(user, "company_id", None):
+
+        return Product.objects.filter(
+            company_id=user.company_id
+        )
+
+    return Product.objects.none()
+
+
+def annotate_product_stock(queryset):
+
+    """
+    Batch stock is authoritative when a product has at least
+    one batch. Otherwise use legacy current_stock.
+    """
+
+    queryset = queryset.annotate(
+        batch_count=Count(
+            "batches",
+            distinct=True
+        ),
+        batch_stock=Sum(
+            "batches__current_stock",
+            filter=Q(batches__status="active")
+        ),
+    )
+
+    queryset = queryset.annotate(
+        effective_stock=Case(
+            When(
+                batch_count__gt=0,
+                then=Coalesce(
+                    F("batch_stock"),
+                    Value(0)
+                )
+            ),
+            default=F("current_stock"),
+            output_field=DecimalField(
+                max_digits=14,
+                decimal_places=2
+            )
+        )
+    )
+
+    return queryset
+
+
+def get_stock_counts(queryset):
+
+    queryset = annotate_product_stock(queryset)
+
+    products = queryset.filter(
+        product_type="product"
+    )
+
+    in_stock = queryset.filter(
+        Q(product_type="service") |
+        (
+            Q(product_type="product") &
+            Q(effective_stock__gte=10) &
+            Q(effective_stock__gte=F("reorder_level"))
+        )
+    ).count()
+
+    low_stock = products.filter(
+        effective_stock__gt=0
+    ).filter(
+        Q(effective_stock__lt=10) |
+        Q(effective_stock__lt=F("reorder_level"))
+    ).count()
+
+    out_of_stock = products.filter(
+        effective_stock__lte=0
+    ).count()
+
+    return {
+        "in_stock": in_stock,
+        "low_stock": low_stock,
+        "out_of_stock": out_of_stock,
+    }
+
+
+# ---------------------------------------------------------
+# PRODUCT KPI
+# ---------------------------------------------------------
+
 class ProductKPICardView(APIView):
-    """
-    API view to retrieve KPI card counts for Products (Total Products, Active/In Stock Products, Low Stock, Out of Stock, Total Categories).
-    """
+
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
         summary="Get Product KPI Card Metrics",
-        description="Returns KPI card statistics for products and categories under the authenticated user's company.",
-        responses={200: OpenApiResponse(description="KPI Statistics")}
+        description=(
+            "Returns product KPI statistics using batch stock "
+            "when batches exist and legacy stock otherwise."
+        ),
+        responses={
+            200: OpenApiResponse(
+                description="KPI Statistics"
+            )
+        }
     )
     def get(self, request, *args, **kwargs):
-        user = request.user
-        if getattr(user, "is_superadmin", False):
-            company_id = request.query_params.get("company")
-            if company_id:
-                base_qs = Product.objects.filter(company_id=company_id)
-            else:
-                base_qs = Product.objects.all()
-        elif hasattr(user, "company") and user.company:
-            base_qs = Product.objects.filter(company=user.company)
-        else:
-            base_qs = Product.objects.none()
+
+        base_qs = get_company_product_queryset(
+            request.user,
+            request.query_params.get("company")
+        )
 
         total_products = base_qs.count()
-        active_products = base_qs.filter(status="active").count()
-        in_stock_count = base_qs.filter(
-            Q(product_type="service") |
-            (Q(product_type="product", current_stock__gte=10) & Q(current_stock__gte=F("reorder_level")))
+
+        active_products = base_qs.filter(
+            status="active"
         ).count()
 
-        prod_qs = base_qs.filter(product_type="product")
-        low_stock = prod_qs.filter(current_stock__gt=0).filter(
-            Q(current_stock__lt=10) | Q(current_stock__lt=F("reorder_level"))
-        ).count()
-        out_of_stock = prod_qs.filter(current_stock__lte=0).count()
+        stock_counts = get_stock_counts(base_qs)
 
-        total_categories = base_qs.filter(category__isnull=False).values("category").distinct().count()
+        total_categories = base_qs.filter(
+            category__isnull=False
+        ).values(
+            "category"
+        ).distinct().count()
 
         return Response({
             "total_products": total_products,
             "active_products": active_products,
-            "in_stock": in_stock_count,
-            "low_stock": low_stock,
-            "out_of_stock": out_of_stock,
+            "in_stock": stock_counts["in_stock"],
+            "low_stock": stock_counts["low_stock"],
+            "out_of_stock": stock_counts["out_of_stock"],
             "total_categories": total_categories,
         })
 
 
+# ---------------------------------------------------------
+# PRODUCT LIST AND CREATE
+# ---------------------------------------------------------
+
 class ProductListCreateView(generics.ListCreateAPIView):
-    """
-    API view to list all products or create a new product/service for the user's company.
-    """
+
     serializer_class = ProductSerializer
+
     permission_classes = [IsAuthenticated]
+
     pagination_class = CustomPagination
 
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["product_type", "category", "warehouse", "unit"]
-    search_fields = ["product_name", "code", "sku", "brand", "supplier", "hsn_sac_code"]
-    ordering_fields = ["product_name", "code", "cost_price", "selling_price", "current_stock", "created_at"]
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+
+    filterset_fields = [
+        "product_type",
+        "category",
+        "warehouse",
+        "unit",
+    ]
+
+    search_fields = [
+        "product_name",
+        "code",
+        "sku",
+        "brand",
+        "supplier",
+        "hsn_sac_code",
+    ]
+
+    ordering_fields = [
+        "product_name",
+        "code",
+        "cost_price",
+        "selling_price",
+        "current_stock",
+        "created_at",
+    ]
+
     ordering = ["-created_at"]
 
     def get_queryset(self):
-        user = self.request.user
-        if getattr(user, "is_superadmin", False):
-            company_id = self.request.query_params.get("company")
-            if company_id:
-                qs = Product.objects.filter(company_id=company_id)
-            else:
-                qs = Product.objects.all()
-        elif hasattr(user, "company") and user.company:
-            qs = Product.objects.filter(company=user.company)
-        else:
-            qs = Product.objects.none()
 
-        status_param = self.request.query_params.get("status") or self.request.query_params.get("stock_status")
+        user = self.request.user
+
+        qs = get_company_product_queryset(
+            user,
+            self.request.query_params.get("company")
+        )
+
+        qs = annotate_product_stock(qs)
+
+        status_param = (
+            self.request.query_params.get("status")
+            or self.request.query_params.get("stock_status")
+        )
+
         if status_param:
+
             val = status_param.lower().strip()
-            if val in ["out_of_stock", "out of stock", "out", "outofstock"]:
-                qs = qs.filter(product_type="product", current_stock__lte=0)
-            elif val in ["low_stock", "low stock", "low", "lowstock"]:
-                qs = qs.filter(product_type="product", current_stock__gt=0).filter(
-                    Q(current_stock__lt=10) | Q(current_stock__lt=F("reorder_level"))
+
+            products = qs.filter(
+                product_type="product"
+            )
+
+            if val in [
+                "out_of_stock",
+                "out of stock",
+                "out",
+                "outofstock",
+            ]:
+
+                qs = products.filter(
+                    effective_stock__lte=0
                 )
-            elif val in ["in_stock", "in stock", "in", "instock", "active_stock", "active stock"]:
+
+            elif val in [
+                "low_stock",
+                "low stock",
+                "low",
+                "lowstock",
+            ]:
+
+                qs = products.filter(
+                    effective_stock__gt=0
+                ).filter(
+                    Q(effective_stock__lt=10) |
+                    Q(effective_stock__lt=F("reorder_level"))
+                )
+
+            elif val in [
+                "in_stock",
+                "in stock",
+                "in",
+                "instock",
+                "active_stock",
+                "active stock",
+            ]:
+
                 qs = qs.filter(
                     Q(product_type="service") |
-                    (Q(product_type="product", current_stock__gte=10) & Q(current_stock__gte=F("reorder_level")))
-                )
-            elif val == "inactive":
-                qs = qs.filter(status="inactive")
-            elif val == "active":
-                qs = qs.filter(
-                    Q(status="active") & (
-                        Q(product_type="service") |
-                        (Q(product_type="product", current_stock__gte=10) & Q(current_stock__gte=F("reorder_level")))
+                    (
+                        Q(product_type="product") &
+                        Q(effective_stock__gte=10) &
+                        Q(effective_stock__gte=F("reorder_level"))
                     )
                 )
 
-        return qs.select_related("company", "category", "warehouse", "created_by")
+            elif val == "inactive":
+
+                qs = qs.filter(
+                    status="inactive"
+                )
+
+            elif val == "active":
+
+                qs = qs.filter(
+                    status="active"
+                ).filter(
+                    Q(product_type="service") |
+                    (
+                        Q(product_type="product") &
+                        Q(effective_stock__gte=10) &
+                        Q(effective_stock__gte=F("reorder_level"))
+                    )
+                )
+
+        return qs.select_related(
+            "company",
+            "category",
+            "sub_category",
+            "warehouse",
+            "created_by",
+        ).prefetch_related(
+            "batches__warehouse"
+        )
 
     def perform_create(self, serializer):
+
         user = self.request.user
-        company = getattr(user, "company", None)
-        serializer.save(company=company, created_by=user)
+
+        company = getattr(
+            user,
+            "company",
+            None
+        )
+
+        serializer.save(
+            company=company,
+            created_by=user
+        )
 
     @extend_schema(
         summary="List Products & Services",
-        description="Retrieves a paginated list of products for the company, including summary counters (total, active, low stock, out of stock, total categories). Filter by stock status using 'status' or 'stock_status'.",
+        description=(
+            "Retrieves products with batch-wise stock information "
+            "and KPI counters."
+        ),
         parameters=[
             OpenApiParameter(
                 name="status",
                 type=OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
-                description="Filter products by stock status (In Stock, Low Stock, Out of Stock) or active status. Choices: 'in_stock', 'low_stock', 'out_of_stock', 'active', 'inactive'.",
-                enum=["in_stock", "low_stock", "out_of_stock", "active", "inactive"]
+                description=(
+                    "Filter by in_stock, low_stock, "
+                    "out_of_stock, active or inactive."
+                ),
+                enum=[
+                    "in_stock",
+                    "low_stock",
+                    "out_of_stock",
+                    "active",
+                    "inactive",
+                ],
             ),
             OpenApiParameter(
                 name="stock_status",
                 type=OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
-                description="Filter products by stock status: 'in_stock' (>= 10 or service), 'low_stock' (< 10 or < reorder level), 'out_of_stock' (<= 0).",
-                enum=["in_stock", "low_stock", "out_of_stock"]
+                description="Filter by stock status.",
+                enum=[
+                    "in_stock",
+                    "low_stock",
+                    "out_of_stock",
+                ],
             ),
         ],
-        responses={200: ProductSerializer(many=True)}
+        responses={
+            200: ProductSerializer(many=True)
+        }
     )
     def get(self, request, *args, **kwargs):
-        return super().get(request, *args, **kwargs)
+
+        return super().get(
+            request,
+            *args,
+            **kwargs
+        )
 
     @extend_schema(
         summary="Add New Product / Service",
-        description="Creates a new product or service. Auto-generates product code (PRD-001) if omitted.",
+        description=(
+            "Creates a product or service. Products can include "
+            "multiple initial batches."
+        ),
         request=ProductSerializer,
         responses={
             201: ProductSerializer,
-            400: OpenApiResponse(description="Validation Error")
+            400: OpenApiResponse(
+                description="Validation Error"
+            ),
         }
     )
     def post(self, request, *args, **kwargs):
-        return super().post(request, *args, **kwargs)
+
+        return super().post(
+            request,
+            *args,
+            **kwargs
+        )
 
     def list(self, request, *args, **kwargs):
-        queryset = self.filter_queryset(self.get_queryset())
-        base_qs = self.get_queryset()
+
+        queryset = self.filter_queryset(
+            self.get_queryset()
+        )
+
+        base_qs = get_company_product_queryset(
+            request.user,
+            request.query_params.get("company")
+        )
 
         total_products = base_qs.count()
-        active_products = base_qs.filter(status="active").count()
-        in_stock_count = base_qs.filter(
-            Q(product_type="service") |
-            (Q(product_type="product", current_stock__gte=10) & Q(current_stock__gte=F("reorder_level")))
-        ).count()
-        
-        # Stock status calculations for physical products
-        prod_qs = base_qs.filter(product_type="product")
-        low_stock = prod_qs.filter(current_stock__gt=0).filter(Q(current_stock__lt=10) | Q(current_stock__lt=F("reorder_level"))).count()
-        out_of_stock = prod_qs.filter(current_stock__lte=0).count()
 
-        total_categories = base_qs.filter(category__isnull=False).values("category").distinct().count()
+        active_products = base_qs.filter(
+            status="active"
+        ).count()
+
+        stock_counts = get_stock_counts(base_qs)
+
+        total_categories = base_qs.filter(
+            category__isnull=False
+        ).values(
+            "category"
+        ).distinct().count()
 
         page = self.paginate_queryset(queryset)
+
         if page is not None:
-            serializer = self.get_serializer(page, many=True)
-            response = self.get_paginated_response(serializer.data)
+
+            serializer = self.get_serializer(
+                page,
+                many=True
+            )
+
+            response = self.get_paginated_response(
+                serializer.data
+            )
+
             response.data["total_products"] = total_products
             response.data["active_products"] = active_products
-            response.data["in_stock"] = in_stock_count
-            response.data["low_stock"] = low_stock
-            response.data["out_of_stock"] = out_of_stock
+
+            response.data["in_stock"] = stock_counts["in_stock"]
+            response.data["low_stock"] = stock_counts["low_stock"]
+            response.data["out_of_stock"] = stock_counts["out_of_stock"]
+
             response.data["total_categories"] = total_categories
+
             return response
 
-        serializer = self.get_serializer(queryset, many=True)
+        serializer = self.get_serializer(
+            queryset,
+            many=True
+        )
+
         return Response({
             "results": serializer.data,
             "total_products": total_products,
             "active_products": active_products,
-            "in_stock": in_stock_count,
-            "low_stock": low_stock,
-            "out_of_stock": out_of_stock,
+            "in_stock": stock_counts["in_stock"],
+            "low_stock": stock_counts["low_stock"],
+            "out_of_stock": stock_counts["out_of_stock"],
             "total_categories": total_categories,
         })
 
 
+# ---------------------------------------------------------
+# PRODUCT DETAIL
+# ---------------------------------------------------------
+
 class ProductDetailView(generics.RetrieveUpdateDestroyAPIView):
-    """
-    API view to retrieve, edit (PUT/PATCH), or delete a product by ID.
-    """
+
     serializer_class = ProductSerializer
+
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
+
         user = self.request.user
+
         if getattr(user, "is_superadmin", False):
+
             qs = Product.objects.all()
-        elif hasattr(user, "company") and user.company:
-            qs = Product.objects.filter(company=user.company)
+
+        elif getattr(user, "company_id", None):
+
+            qs = Product.objects.filter(
+                company_id=user.company_id
+            )
+
         else:
+
             qs = Product.objects.none()
 
-        return qs.select_related("company", "category", "warehouse", "created_by")
+        return qs.select_related(
+            "company",
+            "category",
+            "sub_category",
+            "warehouse",
+            "created_by",
+        ).prefetch_related(
+            "batches__warehouse"
+        )
 
     @extend_schema(
         summary="Get Product Details",
-        description="Retrieves the detailed information of a specific product by ID.",
-        responses={200: ProductSerializer, 404: OpenApiResponse(description="Product Not Found")}
+        responses={
+            200: ProductSerializer,
+            404: OpenApiResponse(
+                description="Product Not Found"
+            ),
+        }
     )
     def get(self, request, *args, **kwargs):
-        return super().get(request, *args, **kwargs)
+
+        return super().get(
+            request,
+            *args,
+            **kwargs
+        )
 
     @extend_schema(
-        summary="Edit/Update Product (Full)",
-        description="Updates all fields of an existing product.",
+        summary="Edit/Update Product",
         request=ProductSerializer,
-        responses={200: ProductSerializer, 400: OpenApiResponse(description="Validation Error"), 404: OpenApiResponse(description="Product Not Found")}
+        responses={
+            200: ProductSerializer,
+            400: OpenApiResponse(
+                description="Validation Error"
+            ),
+            404: OpenApiResponse(
+                description="Product Not Found"
+            ),
+        }
     )
     def put(self, request, *args, **kwargs):
-        return super().put(request, *args, **kwargs)
+
+        return super().put(
+            request,
+            *args,
+            **kwargs
+        )
 
     @extend_schema(
         summary="Edit/Update Product (Partial)",
-        description="Partially updates fields of an existing product.",
         request=ProductSerializer,
-        responses={200: ProductSerializer, 400: OpenApiResponse(description="Validation Error"), 404: OpenApiResponse(description="Product Not Found")}
+        responses={
+            200: ProductSerializer,
+            400: OpenApiResponse(
+                description="Validation Error"
+            ),
+            404: OpenApiResponse(
+                description="Product Not Found"
+            ),
+        }
     )
     def patch(self, request, *args, **kwargs):
-        return super().patch(request, *args, **kwargs)
+
+        return super().patch(
+            request,
+            *args,
+            **kwargs
+        )
 
     @extend_schema(
         summary="Delete Product",
-        description="Deletes a product by ID.",
-        responses={204: OpenApiResponse(description="No Content"), 404: OpenApiResponse(description="Product Not Found")}
+        responses={
+            204: OpenApiResponse(
+                description="No Content"
+            ),
+            404: OpenApiResponse(
+                description="Product Not Found"
+            ),
+        }
     )
     def delete(self, request, *args, **kwargs):
-        return super().delete(request, *args, **kwargs)
 
+        return super().delete(
+            request,
+            *args,
+            **kwargs
+        )
+
+
+# ---------------------------------------------------------
+# PRODUCT BATCH LIST / CREATE
+# ---------------------------------------------------------
+
+class ProductBatchListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ProductBatchSerializer
+
+    permission_classes = [IsAuthenticated]
+
+    def get_product(self):
+
+        user = self.request.user
+
+        if getattr(user, "is_superadmin", False):
+
+            product_qs = Product.objects.all()
+
+        elif getattr(user, "company_id", None):
+
+            product_qs = Product.objects.filter(
+                company_id=user.company_id
+            )
+
+        else:
+
+            product_qs = Product.objects.none()
+
+        return get_object_or_404(
+            product_qs,
+            pk=self.kwargs["product_id"]
+        )
+
+    def get_queryset(self):
+
+        product = self.get_product()
+
+        return ProductBatch.objects.filter(
+            product=product
+        ).select_related(
+            "product",
+            "warehouse"
+        )
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+
+        product = self.get_product()
+
+        if product.product_type == "service":
+
+            raise ValidationError({
+                "product":
+                "Batches cannot be created for a service."
+            })
+
+        serializer = self.get_serializer(
+            data=request.data,
+            context={
+                **self.get_serializer_context(),
+                "product": product
+            }
+        )
+
+        serializer.is_valid(
+            raise_exception=True
+        )
+
+        batch = serializer.save(
+            product=product,
+            created_by=request.user
+        )
+
+        response_serializer = self.get_serializer(
+            batch
+        )
+
+        return Response(
+            response_serializer.data,
+            status=status.HTTP_201_CREATED
+        )
+
+
+# ---------------------------------------------------------
+# PRODUCT BATCH DETAIL / UPDATE
+# ---------------------------------------------------------
+
+class ProductBatchDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = ProductBatchSerializer
+
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+
+        user = self.request.user
+
+        if getattr(user, "is_superadmin", False):
+
+            qs = ProductBatch.objects.all()
+
+        elif getattr(user, "company_id", None):
+
+            qs = ProductBatch.objects.filter(
+                product__company_id=user.company_id
+            )
+
+        else:
+
+            qs = ProductBatch.objects.none()
+
+        return qs.select_related(
+            "product",
+            "warehouse"
+        )
+
+    def update(self, request, *args, **kwargs):
+
+        partial = kwargs.pop(
+            "partial",
+            False
+        )
+
+        instance = self.get_object()
+
+        serializer = self.get_serializer(
+            instance,
+            data=request.data,
+            partial=partial
+        )
+
+        serializer.is_valid(
+            raise_exception=True
+        )
+
+        serializer.save()
+
+        return Response(
+            serializer.data
+        )
