@@ -1,3 +1,4 @@
+from django_filters import rest_framework as df_filters
 from rest_framework import generics, filters, status
 from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
@@ -6,10 +7,26 @@ from rest_framework.response import Response
 from django.db.models import F, Q, Sum, ExpressionWrapper, DecimalField
 from drf_spectacular.utils import extend_schema, OpenApiResponse, OpenApiParameter, OpenApiTypes
 
-from finance.product.models import Product
+from finance.product.models import Product, ProductBatch
 from shared.pagination import CustomPagination
 from .models import StockAdjustment
 from .serializers import InventoryListSerializer, StockAdjustmentSerializer
+
+
+class InventoryFilter(df_filters.FilterSet):
+    warehouse = df_filters.NumberFilter(method="filter_warehouse")
+
+    class Meta:
+        model = Product
+        fields = ["category", "warehouse"]
+
+    def filter_warehouse(self, queryset, name, value):
+        if value is None:
+            return queryset
+        batch_product_ids = ProductBatch.objects.filter(warehouse_id=value).values("product_id")
+        return queryset.filter(
+            Q(warehouse_id=value) | Q(id__in=batch_product_ids)
+        )
 
 
 class InventoryKPICardView(APIView):
@@ -73,8 +90,8 @@ class InventoryListView(generics.ListAPIView):
     pagination_class = CustomPagination
 
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["category", "warehouse"]
-    search_fields = ["product_name", "code", "sku", "brand"]
+    filterset_class = InventoryFilter
+    search_fields = ["product_name", "code", "sku", "brand", "batches__batch_number"]
     ordering_fields = ["product_name", "code", "current_stock", "reorder_level", "updated_at"]
     ordering = ["-updated_at"]
 
@@ -114,7 +131,11 @@ class InventoryListView(generics.ListAPIView):
         if end_date:
             qs = qs.filter(updated_at__date__lte=end_date)
 
-        return qs.select_related("company", "category", "warehouse")
+        return (
+            qs.select_related("company", "category", "warehouse")
+            .prefetch_related("batches__warehouse")
+            .distinct()
+        )
 
     @extend_schema(
         summary="List Inventory Items",

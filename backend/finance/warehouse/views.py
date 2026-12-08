@@ -8,19 +8,28 @@ from drf_spectacular.utils import (
 )
 from rest_framework import filters, generics, status
 from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from shared.pagination import CustomPagination
 
+from .excel_stock import (
+    build_stock_upload_template_response,
+    process_stock_upload_excel,
+)
 from .filters import WarehouseFilter
-from .serializers import WarehouseSerializer
+from .serializers import (
+    WarehouseDetailSerializer,
+    WarehouseSerializer,
+)
 from .utils import (
     ZERO_DECIMAL,
     annotate_warehouse_queryset,
     build_warehouse_export_response,
     calculate_warehouse_kpis,
+    compute_warehouse_product_stats_bulk,
     get_scoped_warehouse_queryset,
     resolve_request_company,
 )
@@ -153,12 +162,27 @@ class WarehouseListCreateView(WarehouseQueryMixin, generics.ListCreateAPIView):
 
         page = self.paginate_queryset(queryset)
         if page is not None:
+            stats_by_wh = compute_warehouse_product_stats_bulk([wh.id for wh in page])
+            for wh in page:
+                wh_stats = stats_by_wh.get(wh.id)
+                if wh_stats:
+                    wh.total_products = wh_stats["total_products"]
+                    wh.low_stock_products = wh_stats["low_stock_products"]
+                    wh.out_of_stock_products = wh_stats["out_of_stock_products"]
             serializer = self.get_serializer(page, many=True)
             response = self.get_paginated_response(serializer.data)
             response.data.update(kpis)
             return response
 
-        serializer = self.get_serializer(queryset, many=True)
+        items = list(queryset)
+        stats_by_wh = compute_warehouse_product_stats_bulk([wh.id for wh in items])
+        for wh in items:
+            wh_stats = stats_by_wh.get(wh.id)
+            if wh_stats:
+                wh.total_products = wh_stats["total_products"]
+                wh.low_stock_products = wh_stats["low_stock_products"]
+                wh.out_of_stock_products = wh_stats["out_of_stock_products"]
+        serializer = self.get_serializer(items, many=True)
         return Response({
             "results": serializer.data,
             **kpis,
@@ -196,12 +220,104 @@ class WarehouseExportView(WarehouseQueryMixin, generics.GenericAPIView):
         return build_warehouse_export_response(queryset, export_format=fmt)
 
 
+class WarehouseStockTemplateView(APIView):
+    """
+    Downloads the .xlsx template for bulk warehouse stock upload
+    with columns: Product code, Item, Warehouse, Batch, Qty.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Download Stock Upload Excel Template",
+        description=(
+            "Downloads an .xlsx template with columns (Product code, Item, Warehouse, Batch, Qty) "
+            "and a Reference sheet listing company warehouses and products."
+        ),
+        responses={200: OpenApiResponse(description="Downloadable XLSX template")},
+    )
+    def get(self, request, *args, **kwargs):
+        company = resolve_request_company(request)
+        if not company:
+            raise DRFValidationError({"company": "User is not associated with a company."})
+        return build_stock_upload_template_response(company)
+
+
+class WarehouseStockUploadView(APIView):
+    """
+    Uploads an Excel (.xlsx) workbook to bulk create/update product stock
+    across one or multiple warehouses and batches.
+    """
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        summary="Upload Stock from Excel",
+        description=(
+            "Bulk creates/updates product stock across warehouses and batches from an uploaded "
+            "Excel file containing columns: Product code, Item, Warehouse, Batch, Qty."
+        ),
+        request={
+            "multipart/form-data": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "format": "binary",
+                        "description": "Excel file (.xlsx) containing columns: Product code, Item, Warehouse, Batch, Qty",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["update", "add"],
+                        "default": "update",
+                        "description": "Use 'update' (default) to set stock per (product, warehouse, batch) or 'add' to increment existing batch stock.",
+                    },
+                },
+                "required": ["file"],
+            }
+        },
+        responses={
+            200: OpenApiResponse(description="Stock upload summary"),
+            400: OpenApiResponse(description="Validation error in file or rows"),
+        },
+    )
+    def post(self, request, *args, **kwargs):
+        company = resolve_request_company(request)
+        if not company:
+            raise DRFValidationError({"company": "User is not associated with a company."})
+
+        file_obj = (
+            request.FILES.get("file")
+            or request.FILES.get("excel_file")
+            or next(iter(request.FILES.values()), None)
+        )
+        if not file_obj:
+            raise DRFValidationError({"file": "Please attach an Excel file under 'file'."})
+
+        mode = (
+            request.data.get("mode")
+            or request.query_params.get("mode")
+            or "update"
+        ).strip().lower()
+        if mode not in ("update", "add"):
+            raise DRFValidationError({"mode": "Invalid mode. Choose 'update' or 'add'."})
+
+        result = process_stock_upload_excel(
+            file_obj=file_obj,
+            company=company,
+            user=request.user,
+            mode=mode,
+        )
+        return Response(result, status=status.HTTP_200_OK)
+
+
 class WarehouseDetailView(generics.RetrieveUpdateDestroyAPIView):
     """
     API view to retrieve, edit (PUT/PATCH), or delete a warehouse by ID.
     """
 
-    serializer_class = WarehouseSerializer
+    serializer_class = WarehouseDetailSerializer
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):

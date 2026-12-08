@@ -394,5 +394,46 @@ class ProductAPITestCase(APITestCase):
         self.assertEqual(len(res_active.data["results"]), 1)
         self.assertEqual(res_active.data["results"][0]["code"], "PRD-STK-IN")
 
+    def test_create_product_with_multi_warehouse_batches_payload(self):
+        wh2 = Warehouse.objects.create(
+            company=self.company,
+            code="WH-002",
+            warehouse_name="Jeddah Distribution Center",
+        )
+        res = self.client.post(
+            "/api/finance/product/",
+            {
+                "product_name": "Multi-WH Switch",
+                "product_type": "product",
+                "cost_price": "100.00",
+                "selling_price": "150.00",
+                "batches": [
+                    {
+                        "batchNumber": "B-01",
+                        "warehouse": self.warehouse.id,
+                        "costPrice": "100.00",
+                        "sellingPrice": "150.00",
+                        "openingStock": "30",
+                        "currentQuantity": "30",
+                    },
+                    {
+                        "batchNumber": "B-02",
+                        "warehouse": wh2.id,
+                        "costPrice": "100.00",
+                        "sellingPrice": "150.00",
+                        "openingStock": "20",
+                        "currentQuantity": "20",
+                    },
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(str(res.data["current_stock"])), Decimal("50.00"))
+        self.assertEqual(res.data["batch_number"], "B-01, B-02")
+        self.assertEqual(len(res.data["batches"]), 2)
+        self.assertIn("Riyadh Central Warehouse", res.data["warehouse_name"])
+        self.assertIn("Jeddah Distribution Center", res.data["warehouse_name"])
+
 
 

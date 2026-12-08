@@ -1,3 +1,4 @@
+from django_filters import rest_framework as df_filters
 from rest_framework import generics, filters
 from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
@@ -6,9 +7,25 @@ from rest_framework.response import Response
 from django.db.models import F, Q
 from drf_spectacular.utils import extend_schema, OpenApiResponse, OpenApiParameter, OpenApiTypes
 
-from .models import Product
+from .models import Product, ProductBatch
 from .serializers import ProductSerializer
 from shared.pagination import CustomPagination
+
+
+class ProductFilter(df_filters.FilterSet):
+    warehouse = df_filters.NumberFilter(method="filter_warehouse")
+
+    class Meta:
+        model = Product
+        fields = ["product_type", "category", "warehouse", "unit"]
+
+    def filter_warehouse(self, queryset, name, value):
+        if value is None:
+            return queryset
+        batch_product_ids = ProductBatch.objects.filter(warehouse_id=value).values("product_id")
+        return queryset.filter(
+            Q(warehouse_id=value) | Q(id__in=batch_product_ids)
+        )
 
 
 class ProductKPICardView(APIView):
@@ -69,8 +86,8 @@ class ProductListCreateView(generics.ListCreateAPIView):
     pagination_class = CustomPagination
 
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["product_type", "category", "warehouse", "unit"]
-    search_fields = ["product_name", "code", "sku", "brand", "supplier", "hsn_sac_code"]
+    filterset_class = ProductFilter
+    search_fields = ["product_name", "code", "sku", "brand", "supplier", "hsn_sac_code", "batches__batch_number"]
     ordering_fields = ["product_name", "code", "cost_price", "selling_price", "current_stock", "created_at"]
     ordering = ["-created_at"]
 
@@ -111,7 +128,11 @@ class ProductListCreateView(generics.ListCreateAPIView):
                     )
                 )
 
-        return qs.select_related("company", "category", "warehouse", "created_by")
+        return (
+            qs.select_related("company", "category", "warehouse", "created_by")
+            .prefetch_related("batches__warehouse")
+            .distinct()
+        )
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -212,7 +233,11 @@ class ProductDetailView(generics.RetrieveUpdateDestroyAPIView):
         else:
             qs = Product.objects.none()
 
-        return qs.select_related("company", "category", "warehouse", "created_by")
+        return (
+            qs.select_related("company", "category", "warehouse", "created_by")
+            .prefetch_related("batches__warehouse")
+            .distinct()
+        )
 
     @extend_schema(
         summary="Get Product Details",

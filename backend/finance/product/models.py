@@ -199,3 +199,74 @@ class Product(TimeStampedModel):
                 name="unique_product_code_per_company"
             )
         ]
+
+
+class ProductBatch(TimeStampedModel):
+    """
+    Tracks batch-level and warehouse-level stock for a physical Product.
+    Allows the same product to be stocked across multiple warehouses and batches.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+
+    company = models.ForeignKey(
+        "superadmin.Company",
+        on_delete=models.CASCADE,
+        related_name="product_batches",
+    )
+
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        related_name="batches",
+    )
+
+    warehouse = models.ForeignKey(
+        "warehouse.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="product_batches",
+    )
+
+    batch_number = models.CharField(max_length=100, blank=True, default="")
+
+    cost_price = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+
+    selling_price = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+
+    expiry_date = models.DateField(null=True, blank=True)
+
+    opening_stock = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+
+    current_quantity = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+
+    def __str__(self):
+        return f"{self.product.code} - {self.batch_number or 'NO-BATCH'} ({self.current_quantity})"
+
+    class Meta:
+        db_table = "finance_product_batch"
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "product", "warehouse", "batch_number"],
+                condition=models.Q(warehouse__isnull=False),
+                name="unique_product_warehouse_batch",
+            )
+        ]
