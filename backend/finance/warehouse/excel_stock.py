@@ -771,7 +771,6 @@ def process_stock_upload_excel(file_obj, company, user, mode="update"):
             ensure_legacy_stock_migrated_to_batch(product)
 
             existing_batch = ProductBatch.objects.filter(
-                company=company,
                 product=product,
                 warehouse=wh,
                 batch_number=batch_num,
@@ -779,13 +778,13 @@ def process_stock_upload_excel(file_obj, company, user, mode="update"):
 
             if existing_batch:
                 if mode == "add":
-                    existing_batch.current_quantity = (
-                        Decimal(existing_batch.current_quantity or 0) + qty
+                    existing_batch.current_stock = (
+                        Decimal(existing_batch.current_stock or 0) + qty
                     )
                 else:
-                    existing_batch.current_quantity = qty
+                    existing_batch.current_stock = qty
 
-                update_fields = ["current_quantity", "updated_at"]
+                update_fields = ["current_stock", "updated_at"]
                 if item["cost_price"] is not None:
                     existing_batch.cost_price = item["cost_price"]
                     update_fields.append("cost_price")
@@ -799,7 +798,6 @@ def process_stock_upload_excel(file_obj, company, user, mode="update"):
                 batches_updated += 1
             else:
                 ProductBatch.objects.create(
-                    company=company,
                     product=product,
                     warehouse=wh,
                     batch_number=batch_num,
@@ -814,8 +812,10 @@ def process_stock_upload_excel(file_obj, company, user, mode="update"):
                         else (product.selling_price or Decimal("0.00"))
                     ),
                     expiry_date=item["expiry_date"],
-                    opening_stock=qty,
-                    current_quantity=qty,
+                    opening_stock_qty=qty,
+                    current_stock=qty,
+                    status="active",
+                    created_by=user if getattr(user, "is_authenticated", False) else None,
                 )
                 batches_created += 1
 

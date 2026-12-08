@@ -943,7 +943,7 @@ class WarehouseAPITestCase(APITestCase):
         prd = Product.objects.get(company=self.company, code="PRD-B1")
         self.assertEqual(prd.current_stock, Decimal("65.00"))
         self.assertEqual(
-            ProductBatch.objects.get(product=prd, warehouse=wh, batch_number="B1").current_quantity,
+            ProductBatch.objects.get(product=prd, warehouse=wh, batch_number="B1").current_stock,
             Decimal("50.00"),
         )
 

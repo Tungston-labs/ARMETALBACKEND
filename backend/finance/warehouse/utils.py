@@ -108,9 +108,10 @@ def annotate_warehouse_queryset(qs):
         ProductBatch.objects.filter(
             warehouse_id=OuterRef("pk"),
             product__product_type="product",
+            status="active",
         )
         .values("warehouse_id")
-        .annotate(total=Sum("current_quantity"))
+        .annotate(total=Sum("current_stock"))
         .values("total")[:1]
     )
 
@@ -118,12 +119,13 @@ def annotate_warehouse_queryset(qs):
         ProductBatch.objects.filter(
             warehouse_id=OuterRef("pk"),
             product__product_type="product",
+            status="active",
         )
         .values("warehouse_id")
         .annotate(
             total=Sum(
                 ExpressionWrapper(
-                    F("current_quantity") * batch_cost,
+                    F("current_stock") * batch_cost,
                     output_field=DecimalField(max_digits=24, decimal_places=4),
                 )
             )
@@ -235,18 +237,19 @@ def compute_warehouse_product_stats_bulk(warehouse_ids):
         ProductBatch.objects.filter(
             warehouse_id__in=warehouse_ids,
             product__product_type="product",
+            status="active",
         )
         .values("warehouse_id", "product_id", "product__reorder_level")
         .annotate(
             qty=Coalesce(
-                Sum("current_quantity"),
+                Sum("current_stock"),
                 Value(ZERO_DECIMAL),
                 output_field=DecimalField(max_digits=20, decimal_places=2),
             ),
             val=Coalesce(
                 Sum(
                     ExpressionWrapper(
-                        F("current_quantity") * batch_cost,
+                        F("current_stock") * batch_cost,
                         output_field=DecimalField(max_digits=24, decimal_places=4),
                     )
                 ),
@@ -316,6 +319,7 @@ def get_warehouse_products_breakdown(warehouse):
         ProductBatch.objects.filter(
             warehouse=warehouse,
             product__product_type="product",
+            status="active",
         )
         .select_related("product", "product__category")
         .order_by("product__product_name", "id")
@@ -342,7 +346,7 @@ def get_warehouse_products_breakdown(warehouse):
                 "batches": [],
             }
         g = grouped[prod.id]
-        qty = Decimal(batch.current_quantity or 0)
+        qty = Decimal(batch.current_stock or 0)
         eff_cost = Decimal(batch.cost_price or 0)
         if eff_cost <= 0:
             eff_cost = Decimal(prod.cost_price or 0)
@@ -355,8 +359,10 @@ def get_warehouse_products_breakdown(warehouse):
             {
                 "id": batch.id,
                 "batch_number": batch.batch_number,
-                "opening_stock": f"{Decimal(batch.opening_stock or 0):.2f}",
-                "current_quantity": f"{qty:.2f}",
+                "opening_stock_qty": f"{Decimal(batch.opening_stock_qty or 0):.2f}",
+                "current_stock": f"{qty:.2f}",
+                "reserved_qty": f"{Decimal(batch.reserved_qty or 0):.2f}",
+                "status": batch.status,
                 "cost_price": f"{eff_cost:.2f}",
                 "selling_price": f"{Decimal(batch.selling_price or prod.selling_price or 0):.2f}",
                 "expiry_date": batch.expiry_date.isoformat() if batch.expiry_date else None,

@@ -414,15 +414,13 @@ class ProductAPITestCase(APITestCase):
                         "costPrice": "100.00",
                         "sellingPrice": "150.00",
                         "openingStock": "30",
-                        "currentQuantity": "30",
                     },
                     {
-                        "batchNumber": "B-02",
+                        "batch_number": "B-02",
                         "warehouse": wh2.id,
-                        "costPrice": "100.00",
-                        "sellingPrice": "150.00",
-                        "openingStock": "20",
-                        "currentQuantity": "20",
+                        "cost_price": "100.00",
+                        "selling_price": "150.00",
+                        "opening_stock_qty": "20",
                     },
                 ],
             },
@@ -430,10 +428,91 @@ class ProductAPITestCase(APITestCase):
         )
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(Decimal(str(res.data["current_stock"])), Decimal("50.00"))
+        self.assertEqual(Decimal(str(res.data["total_stock"])), Decimal("50.00"))
+        self.assertEqual(res.data["total_batches"], 2)
         self.assertEqual(res.data["batch_number"], "B-01, B-02")
         self.assertEqual(len(res.data["batches"]), 2)
         self.assertIn("Riyadh Central Warehouse", res.data["warehouse_name"])
         self.assertIn("Jeddah Distribution Center", res.data["warehouse_name"])
+
+    def test_product_batch_crud_endpoints_and_validations(self):
+        wh2 = Warehouse.objects.create(
+            company=self.company,
+            code="WH-002",
+            warehouse_name="Jeddah Distribution Center",
+            status="active",
+        )
+        prd_res = self.client.post(
+            "/api/finance/product/",
+            {
+                "product_name": "Cisco Router",
+                "product_type": "product",
+                "batches": [
+                    {
+                        "batch_number": "BATCH001",
+                        "warehouse": self.warehouse.id,
+                        "cost_price": "100.00",
+                        "selling_price": "150.00",
+                        "opening_stock_qty": "10.00",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(prd_res.status_code, status.HTTP_201_CREATED)
+        product_id = prd_res.data["id"]
+
+        # Create additional batch via /<product_id>/batches/
+        add_batch_res = self.client.post(
+            f"/api/finance/product/{product_id}/batches/",
+            {
+                "batch_number": "BATCH002",
+                "warehouse": wh2.id,
+                "cost_price": "110.00",
+                "selling_price": "160.00",
+                "opening_stock_qty": "20.00",
+            },
+            format="json",
+        )
+        self.assertEqual(add_batch_res.status_code, status.HTTP_201_CREATED)
+        batch_id = add_batch_res.data["id"]
+
+        # List batches for product
+        list_batches_res = self.client.get(f"/api/finance/product/{product_id}/batches/")
+        self.assertEqual(list_batches_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(list_batches_res.data["results"]), 2)
+
+        # Product totals & stock synced
+        prd_detail = self.client.get(f"/api/finance/product/{product_id}/")
+        self.assertEqual(prd_detail.data["total_batches"], 2)
+        self.assertEqual(Decimal(str(prd_detail.data["total_stock"])), Decimal("30.00"))
+        self.assertEqual(Decimal(str(prd_detail.data["current_stock"])), Decimal("30.00"))
+
+        # Patch batch selling_price succeeds; changing opening_stock_qty rejected
+        patch_ok = self.client.patch(
+            f"/api/finance/product/batches/{batch_id}/",
+            {"selling_price": "175.00"},
+            format="json",
+        )
+        self.assertEqual(patch_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_ok.data["selling_price"], "175.00")
+
+        patch_bad = self.client.patch(
+            f"/api/finance/product/batches/{batch_id}/",
+            {"opening_stock_qty": "99.00"},
+            format="json",
+        )
+        self.assertEqual(patch_bad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("opening_stock_qty", patch_bad.data)
+
+        # Updating batches directly on Product PATCH is rejected cleanly
+        prd_patch_bad = self.client.patch(
+            f"/api/finance/product/{product_id}/",
+            {"batches": []},
+            format="json",
+        )
+        self.assertEqual(prd_patch_bad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("batches", prd_patch_bad.data)
 
 
 

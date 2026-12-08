@@ -47,7 +47,7 @@ def ensure_legacy_stock_migrated_to_batch(product):
     """
     from .models import ProductBatch
 
-    if not product or not product.pk:
+    if not product or not product.pk or not product.warehouse_id:
         return None
 
     if product.batches.exists():
@@ -57,22 +57,25 @@ def ensure_legacy_stock_migrated_to_batch(product):
     if current_stock <= Decimal("0.00"):
         return None
 
-    return ProductBatch.objects.create(
-        company=product.company,
+    batch = ProductBatch.objects.create(
         product=product,
         warehouse=product.warehouse,
         batch_number="",
         cost_price=product.cost_price or Decimal("0.00"),
         selling_price=product.selling_price or Decimal("0.00"),
-        opening_stock=product.opening_stock_qty or current_stock,
-        current_quantity=current_stock,
+        opening_stock_qty=current_stock,
+        current_stock=current_stock,
+        reserved_qty=product.reserved_qty or Decimal("0.00"),
+        status="active",
+        created_by=product.created_by,
     )
+    return batch
 
 
 def sync_product_stock_from_batches(product):
     """
-    Recomputes a Product's total current_stock and opening_stock_qty from its batches
-    and assigns a primary warehouse if unset.
+    Recomputes a Product's total current_stock, opening_stock_qty, and reserved_qty
+    from its active batches and assigns a primary warehouse if unset.
     """
     if not product or not product.pk:
         return product
@@ -81,16 +84,20 @@ def sync_product_stock_from_batches(product):
     if not batches_qs.exists():
         return product
 
-    agg = batches_qs.aggregate(
-        total_current=Coalesce(Sum("current_quantity"), Value(Decimal("0.00"))),
-        total_opening=Coalesce(Sum("opening_stock"), Value(Decimal("0.00"))),
+    active_qs = batches_qs.filter(status="active")
+    agg = active_qs.aggregate(
+        total_current=Coalesce(Sum("current_stock"), Value(Decimal("0.00"))),
+        total_opening=Coalesce(Sum("opening_stock_qty"), Value(Decimal("0.00"))),
+        total_reserved=Coalesce(Sum("reserved_qty"), Value(Decimal("0.00"))),
     )
     total_current = agg["total_current"] or Decimal("0.00")
     total_opening = agg["total_opening"] or Decimal("0.00")
+    total_reserved = agg["total_reserved"] or Decimal("0.00")
 
     update_kwargs = {
         "current_stock": total_current,
         "opening_stock_qty": total_opening,
+        "reserved_qty": total_reserved,
         "updated_at": timezone.now(),
     }
 
@@ -108,4 +115,5 @@ def sync_product_stock_from_batches(product):
     type(product).objects.filter(pk=product.pk).update(**update_kwargs)
     product.current_stock = total_current
     product.opening_stock_qty = total_opening
+    product.reserved_qty = total_reserved
     return product
