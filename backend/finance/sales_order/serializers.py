@@ -151,10 +151,19 @@ class SalesOrderItemSerializer(serializers.ModelSerializer):
 
 class SalesOrderSerializer(serializers.ModelSerializer):
 
-    quote_reference = serializers.CharField(
-        source="quotation.quote_number",
-        read_only=True
+    quotation = serializers.PrimaryKeyRelatedField(
+        queryset=Quotation.objects.all(),
+        required=False,
+        allow_null=True
     )
+
+    customer = serializers.PrimaryKeyRelatedField(
+        queryset=Customer.objects.all(),
+        required=False,
+        allow_null=True
+    )
+
+    quote_reference = serializers.SerializerMethodField()
 
     created_by_name = serializers.SerializerMethodField()
 
@@ -233,11 +242,6 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             "company_phone",
             "company_address",
 
-            "customer_name",
-            "customer_email",
-            "customer_phone",
-            "customer_address",
-
             "delivery_status",
 
             "subtotal",
@@ -253,8 +257,20 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         ]
 
     # ---------------------------------------------------------
-    # CREATED BY
+    # CREATED BY & QUOTE REFERENCE
     # ---------------------------------------------------------
+
+    def get_validators(self):
+        validators = super().get_validators()
+        return [
+            v for v in validators
+            if not getattr(v, "fields", None) or set(v.fields) != {"company", "quotation"}
+        ]
+
+    def get_quote_reference(self, obj):
+        if obj.quotation:
+            return getattr(obj.quotation, "quote_number", "") or ""
+        return ""
 
     def get_created_by_name(self, obj):
 
@@ -333,6 +349,34 @@ class SalesOrderSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({
                     "quotation":
                         "A rejected quotation cannot be converted to a Sales Order."
+                })
+
+            # Ensure unique quotation per company
+            if company:
+                existing_so = SalesOrder.objects.filter(
+                    company=company,
+                    quotation=quotation
+                )
+                if self.instance:
+                    existing_so = existing_so.exclude(pk=self.instance.pk)
+                if existing_so.exists():
+                    raise serializers.ValidationError({
+                        "quotation": "A Sales Order has already been created for this quotation. Each quotation can only be converted into one Sales Order."
+                    })
+        else:
+            if not company and request and getattr(request.user, "company", None):
+                company = request.user.company
+                attrs["company"] = company
+
+            customer_name = attrs.get("customer_name") or getattr(self.instance, "customer_name", "")
+            if not customer and not str(customer_name).strip():
+                raise serializers.ValidationError({
+                    "customer": "Customer or Customer Name is required when quotation is not provided."
+                })
+
+            if customer and company and customer.company_id != company.id:
+                raise serializers.ValidationError({
+                    "customer": "Customer does not belong to the selected company."
                 })
 
         # -----------------------------------------------------
@@ -477,6 +521,8 @@ class SalesOrderSerializer(serializers.ModelSerializer):
     def set_customer_snapshot(self, sales_order):
 
         customer = sales_order.customer
+        if not customer:
+            return
 
         sales_order.customer_name = (
             getattr(customer, "customer_name", "")
@@ -648,6 +694,12 @@ class SalesOrderSerializer(serializers.ModelSerializer):
 
             validated_data["company"] = company
 
+        elif not company and request and getattr(request.user, "company", None):
+
+            company = request.user.company
+
+            validated_data["company"] = company
+
         # -----------------------------------------------------
         # GET CUSTOMER
         # -----------------------------------------------------
@@ -677,6 +729,32 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         sales_order = SalesOrder(
             **validated_data
         )
+
+        # Auto-create or link customer if not provided but customer_name is provided
+        if not sales_order.customer and sales_order.customer_name and sales_order.company:
+            try:
+                from finance.customer.models import Customer
+                existing = Customer.objects.filter(
+                    company=sales_order.company,
+                    customer_name__iexact=sales_order.customer_name.strip()
+                ).first()
+                if existing:
+                    sales_order.customer = existing
+                else:
+                    new_cust = Customer.objects.create(
+                        company=sales_order.company,
+                        customer_name=sales_order.customer_name.strip(),
+                        company_name=sales_order.customer_name.strip(),
+                        billing_address=sales_order.customer_address or "",
+                        phno=sales_order.customer_phone or "",
+                        financial_email=sales_order.customer_email or "",
+                        industry="other",
+                        currency="SAR",
+                        created_by=sales_order.created_by,
+                    )
+                    sales_order.customer = new_cust
+            except Exception:
+                pass
 
         self.set_company_snapshot(
             sales_order
@@ -861,10 +939,7 @@ class SalesOrderListSerializer(
     serializers.ModelSerializer
 ):
 
-    quote_reference = serializers.CharField(
-        source="quotation.quote_number",
-        read_only=True
-    )
+    quote_reference = serializers.SerializerMethodField()
 
     created_by_name = serializers.SerializerMethodField()
 
@@ -908,6 +983,11 @@ class SalesOrderListSerializer(
 
             "created_at",
         ]
+
+    def get_quote_reference(self, obj):
+        if obj.quotation:
+            return getattr(obj.quotation, "quote_number", "") or ""
+        return ""
 
     def get_created_by_name(self, obj):
 

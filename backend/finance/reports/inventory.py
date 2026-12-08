@@ -25,7 +25,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from finance.product.models import Product
+from finance.product.models import Product, ProductBatch
 from finance.category.models import Category
 from finance.warehouse.models import Warehouse
 
@@ -141,7 +141,12 @@ class InventoryReportView(APIView):
         ).select_related("category", "warehouse")
 
         if warehouse_id:
-            products = products.filter(warehouse_id=warehouse_id)
+            batch_product_ids = ProductBatch.objects.filter(
+                warehouse_id=warehouse_id
+            ).values("product_id")
+            products = products.filter(
+                Q(warehouse_id=warehouse_id) | Q(id__in=batch_product_ids)
+            )
 
         if category_id:
             products = products.filter(category_id=category_id)

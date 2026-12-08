@@ -1,17 +1,25 @@
-
+from collections.abc import Mapping
 from decimal import Decimal
 
 from django.db import transaction
 from rest_framework import serializers
 
 from .models import Product, ProductBatch
-from .utils import generate_next_product_code
+from .utils import (
+    generate_next_product_code,
+    sync_product_stock_from_batches,
+)
 
 
 class ProductBatchSerializer(serializers.ModelSerializer):
 
     warehouse_name = serializers.CharField(
         source="warehouse.warehouse_name",
+        read_only=True
+    )
+
+    warehouse_code = serializers.CharField(
+        source="warehouse.code",
         read_only=True
     )
 
@@ -26,6 +34,12 @@ class ProductBatchSerializer(serializers.ModelSerializer):
         read_only=True
     )
 
+    expiry_date = serializers.DateField(
+        required=False,
+        allow_null=True,
+        input_formats=["iso-8601", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"],
+    )
+
     class Meta:
         model = ProductBatch
 
@@ -36,6 +50,7 @@ class ProductBatchSerializer(serializers.ModelSerializer):
             "batch_number",
             "warehouse",
             "warehouse_name",
+            "warehouse_code",
             "cost_price",
             "selling_price",
             "opening_stock_qty",
@@ -53,6 +68,8 @@ class ProductBatchSerializer(serializers.ModelSerializer):
             "id",
             "product",
             "product_name",
+            "warehouse_name",
+            "warehouse_code",
             "current_stock",
             "reserved_qty",
             "available_quantity",
@@ -61,6 +78,23 @@ class ProductBatchSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def to_internal_value(self, data):
+        if isinstance(data, Mapping):
+            data = dict(data)
+            alias_map = {
+                "batchNumber": "batch_number",
+                "costPrice": "cost_price",
+                "sellingPrice": "selling_price",
+                "expiry": "expiry_date",
+                "openingStock": "opening_stock_qty",
+            }
+            for src, dst in alias_map.items():
+                if src in data and dst not in data:
+                    data[dst] = data[src]
+            if data.get("expiry_date") == "":
+                data["expiry_date"] = None
+        return super().to_internal_value(data)
 
     def validate(self, attrs):
 
@@ -145,6 +179,7 @@ class ProductSerializer(serializers.ModelSerializer):
     category_name = serializers.SerializerMethodField()
     warehouse_name = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
+    batch_number = serializers.SerializerMethodField()
 
     stock_status = serializers.SerializerMethodField()
     inventory_value = serializers.SerializerMethodField()
@@ -174,6 +209,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "sub_category",
             "warehouse",
             "warehouse_name",
+            "batch_number",
             "brand",
             "supplier",
             "unit",
@@ -207,6 +243,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "company_name",
             "category_name",
             "warehouse_name",
+            "batch_number",
             "stock_status",
             "inventory_value",
             "total_batches",
@@ -242,6 +279,19 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def get_warehouse_name(self, obj):
 
+        names = []
+        seen = set()
+
+        for batch in obj.batches.all():
+            if batch.warehouse and batch.warehouse.warehouse_name:
+                name = batch.warehouse.warehouse_name
+                if name not in seen:
+                    seen.add(name)
+                    names.append(name)
+
+        if names:
+            return ", ".join(names)
+
         if obj.warehouse:
             return getattr(
                 obj.warehouse,
@@ -250,6 +300,19 @@ class ProductSerializer(serializers.ModelSerializer):
             )
 
         return None
+
+    def get_batch_number(self, obj):
+
+        batch_numbers = []
+        seen = set()
+
+        for batch in obj.batches.all():
+            num = (batch.batch_number or "").strip()
+            if num and num not in seen:
+                seen.add(num)
+                batch_numbers.append(num)
+
+        return ", ".join(batch_numbers)
 
     def get_created_by_name(self, obj):
 
@@ -388,6 +451,9 @@ class ProductSerializer(serializers.ModelSerializer):
                 created_by=request.user if request else None,
                 **batch_data
             )
+
+        if batches_data:
+            sync_product_stock_from_batches(product)
 
         return product
 

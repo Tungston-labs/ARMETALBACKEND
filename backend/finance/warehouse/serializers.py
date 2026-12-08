@@ -1,9 +1,6 @@
 import re
 from collections.abc import Mapping
-from decimal import Decimal
 
-from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum, Value
-from django.db.models.functions import Coalesce
 from drf_spectacular.utils import OpenApiTypes, extend_schema_field
 from rest_framework import serializers
 
@@ -11,7 +8,9 @@ from .models import Warehouse
 from .utils import (
     ZERO_DECIMAL,
     compute_capacity_metrics,
+    compute_warehouse_product_stats_bulk,
     generate_next_warehouse_code,
+    get_warehouse_products_breakdown,
     resolve_request_company,
 )
 
@@ -162,40 +161,20 @@ class WarehouseSerializer(serializers.ModelSerializer):
             low_stock_products = obj.low_stock_products or 0
             out_of_stock_products = obj.out_of_stock_products or 0
         elif getattr(obj, "pk", None):
-            agg = obj.products.filter(product_type="product").aggregate(
-                total_units=Coalesce(
-                    Sum("current_stock"),
-                    Value(ZERO_DECIMAL),
-                    output_field=DecimalField(max_digits=20, decimal_places=2),
-                ),
-                stock_value=Coalesce(
-                    Sum(
-                        ExpressionWrapper(
-                            F("current_stock") * F("cost_price"),
-                            output_field=DecimalField(max_digits=24, decimal_places=4),
-                        )
-                    ),
-                    Value(ZERO_DECIMAL),
-                    output_field=DecimalField(max_digits=32, decimal_places=4),
-                ),
-                total_products=Count("id"),
-                low_stock_products=Count(
-                    "id",
-                    filter=(
-                        Q(current_stock__gt=0)
-                        & (Q(current_stock__lt=10) | Q(current_stock__lt=F("reorder_level")))
-                    ),
-                ),
-                out_of_stock_products=Count(
-                    "id",
-                    filter=Q(current_stock__lte=0),
-                ),
+            computed = compute_warehouse_product_stats_bulk([obj.pk])[obj.pk]
+            total_units = (
+                obj.total_units
+                if hasattr(obj, "total_units") and obj.total_units is not None
+                else computed["total_units"]
             )
-            total_units = agg["total_units"] or ZERO_DECIMAL
-            stock_value = agg["stock_value"] or ZERO_DECIMAL
-            total_products = agg["total_products"] or 0
-            low_stock_products = agg["low_stock_products"] or 0
-            out_of_stock_products = agg["out_of_stock_products"] or 0
+            stock_value = (
+                obj.stock_value
+                if hasattr(obj, "stock_value") and obj.stock_value is not None
+                else computed["stock_value"]
+            )
+            total_products = computed["total_products"]
+            low_stock_products = computed["low_stock_products"]
+            out_of_stock_products = computed["out_of_stock_products"]
         else:
             total_units = ZERO_DECIMAL
             stock_value = ZERO_DECIMAL
@@ -332,3 +311,26 @@ class WarehouseSerializer(serializers.ModelSerializer):
                 )
 
         return attrs
+
+
+class WarehouseDetailSerializer(WarehouseSerializer):
+    products = serializers.SerializerMethodField()
+
+    class Meta(WarehouseSerializer.Meta):
+        fields = WarehouseSerializer.Meta.fields + ["products"]
+        read_only_fields = WarehouseSerializer.Meta.read_only_fields + ["products"]
+
+    def get_products(self, obj):
+        return get_warehouse_products_breakdown(obj)
+
+
+class WarehouseStockUploadSerializer(serializers.Serializer):
+    file = serializers.FileField(
+        help_text="Excel file (.xlsx) containing columns: Product code, Item, Warehouse, Batch, Qty"
+    )
+    mode = serializers.ChoiceField(
+        choices=[("update", "Update"), ("add", "Add")],
+        default="update",
+        required=False,
+        help_text="Use 'update' (default) to set stock per (product, warehouse, batch) or 'add' to increment existing batch stock.",
+    )

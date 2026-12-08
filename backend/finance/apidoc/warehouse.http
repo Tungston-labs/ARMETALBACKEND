@@ -76,6 +76,25 @@ Authorization: {{authToken}}
 GET http://127.0.0.1:8000/api/finance/warehouse/export/?export=xlsx
 Authorization: {{authToken}}
 
+# ------------------------------------------------------------------------------
+# 3B. BULK STOCK EXCEL TEMPLATE & UPLOAD
+# ------------------------------------------------------------------------------
+### Download Excel stock upload template (.xlsx)
+GET http://127.0.0.1:8000/api/finance/warehouse/stock-template/
+Authorization: {{authToken}}
+
+### Upload Excel stock file (multipart/form-data with 'file')
+POST http://127.0.0.1:8000/api/finance/warehouse/upload-stock/
+Authorization: {{authToken}}
+Content-Type: multipart/form-data; boundary=----WebKitFormBoundaryStockUpload
+
+------WebKitFormBoundaryStockUpload
+Content-Disposition: form-data; name="file"; filename="warehouse_stock_template.xlsx"
+Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+
+< ./warehouse_stock_template.xlsx
+------WebKitFormBoundaryStockUpload--
+
 
 # ------------------------------------------------------------------------------
 # 4. GET WAREHOUSE DETAILS

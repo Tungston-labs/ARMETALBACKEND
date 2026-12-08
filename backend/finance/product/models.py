@@ -327,7 +327,9 @@ class ProductBatch(TimeStampedModel):
     )
 
     batch_number = models.CharField(
-        max_length=100
+        max_length=100,
+        blank=True,
+        default="",
     )
 
     warehouse = models.ForeignKey(
@@ -417,13 +419,13 @@ class ProductBatch(TimeStampedModel):
     def __str__(self):
         return (
             f"{self.product.product_name} - "
-            f"{self.batch_number} - "
+            f"{self.batch_number or 'NO-BATCH'} - "
             f"{self.warehouse.warehouse_name}"
         )
 
     class Meta:
         db_table = "finance_product_batch"
-        ordering = ["created_at"]
+        ordering = ["created_at", "id"]
 
         constraints = [
             models.UniqueConstraint(

@@ -7,8 +7,10 @@ import openpyxl
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from django.core.files.uploadedfile import SimpleUploadedFile
+
 from finance.customer.models import Customer
-from finance.product.models import Product
+from finance.product.models import Product, ProductBatch
 from finance.quotation.models import Quotation
 from finance.sales_order.models import SalesOrder
 from finance.warehouse.models import Warehouse
@@ -692,3 +694,437 @@ class WarehouseAPITestCase(APITestCase):
         del_res = self.client.delete(f"/api/finance/warehouse/{wh.id}/")
         self.assertEqual(del_res.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertTrue(Warehouse.objects.filter(id=wh.id).exists())
+
+    def _make_excel_upload_file(self, rows, filename="stock.xlsx", headers=None):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Stock Update"
+        ws.append(headers or ["Product code", "Item", "Warehouse", "Batch", "Qty"])
+        for row in rows:
+            ws.append(row)
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        return SimpleUploadedFile(
+            filename,
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    def test_stock_upload_template_download(self):
+        wh = Warehouse.objects.create(
+            company=self.company,
+            code="WH-TPL-1",
+            warehouse_name="Template Warehouse",
+            status="active",
+        )
+        Product.objects.create(
+            company=self.company,
+            code="PRD-TPL-1",
+            product_name="Template Product",
+            product_type="product",
+            warehouse=wh,
+            current_stock=Decimal("10.00"),
+        )
+
+        res = self.client.get("/api/finance/warehouse/stock-template/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertIn("spreadsheetml.sheet", res["Content-Type"])
+        self.assertIn("warehouse_stock_template.xlsx", res["Content-Disposition"])
+
+        wb = openpyxl.load_workbook(io.BytesIO(res.content))
+        self.assertIn("Stock Update", wb.sheetnames)
+        self.assertIn("Reference", wb.sheetnames)
+        headers = [cell.value for cell in wb["Stock Update"][1]]
+        self.assertEqual(
+            headers,
+            [
+                "Product code",
+                "Item",
+                "Category",
+                "Unit",
+                "HSN/SAC",
+                "Warehouse",
+                "Batch",
+                "Qty",
+                "Cost Price",
+                "Selling Price",
+            ],
+        )
+        ref_rows = list(wb["Reference"].iter_rows(values_only=True))
+        self.assertEqual(ref_rows[1][0], "WH-TPL-1")
+        self.assertEqual(ref_rows[1][5], "PRD-TPL-1")
+
+    def test_excel_upload_multiple_products_to_single_warehouse(self):
+        wh = Warehouse.objects.create(
+            company=self.company,
+            code="WH-001",
+            warehouse_name="Riyadh Central Warehouse",
+            storage_capacity="500",
+            status="active",
+        )
+        Product.objects.create(
+            company=self.company,
+            code="PRD-EX-1",
+            product_name="Existing Bolt",
+            product_type="product",
+            cost_price=Decimal("10.00"),
+            selling_price=Decimal("15.00"),
+        )
+
+        upload = self._make_excel_upload_file(
+            [
+                ["PRD-EX-1", "Existing Bolt", "WH-001", "BATCH-01", 100],
+                ["PRD-NEW-1", "Steel Bar 12mm", "Riyadh Central Warehouse", "BATCH-02", 50],
+                ["", "Copper Wire Roll", "WH-001", "BATCH-03", 25],
+            ]
+        )
+
+        res = self.client.post(
+            "/api/finance/warehouse/upload-stock/",
+            {"file": upload},
+            format="multipart",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["rows_processed"], 3)
+        self.assertEqual(res.data["products_created"], 2)
+        self.assertEqual(res.data["products_updated"], 1)
+        self.assertEqual(res.data["batches_created"], 3)
+        self.assertEqual(res.data["warehouses_affected"], 1)
+        self.assertEqual(res.data["total_units_uploaded"], "175.00")
+
+        # Products visible on Product List page with batch and warehouse
+        prd_res = self.client.get("/api/finance/product/")
+        self.assertEqual(prd_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(prd_res.data["total_products"], 3)
+        by_name = {p["product_name"]: p for p in prd_res.data["results"]}
+        self.assertEqual(by_name["Existing Bolt"]["batch_number"], "BATCH-01")
+        self.assertEqual(by_name["Existing Bolt"]["warehouse_name"], "Riyadh Central Warehouse")
+        self.assertEqual(Decimal(by_name["Existing Bolt"]["current_stock"]), Decimal("100.00"))
+        self.assertEqual(by_name["Steel Bar 12mm"]["code"], "PRD-NEW-1")
+        self.assertEqual(Decimal(by_name["Steel Bar 12mm"]["current_stock"]), Decimal("50.00"))
+        self.assertTrue(by_name["Copper Wire Roll"]["code"].startswith("PRD-"))
+        self.assertEqual(Decimal(by_name["Copper Wire Roll"]["current_stock"]), Decimal("25.00"))
+
+        # Warehouse list & detail show all 3 products and 175 units
+        wh_list = self.client.get("/api/finance/warehouse/")
+        self.assertEqual(wh_list.status_code, status.HTTP_200_OK)
+        wh_row = wh_list.data["results"][0]
+        self.assertEqual(wh_row["total_units"], "175.00")
+        self.assertEqual(wh_row["total_products"], 3)
+        self.assertEqual(wh_row["capacity_used"], "35% (175/500)")
+
+        wh_detail = self.client.get(f"/api/finance/warehouse/{wh.id}/")
+        self.assertEqual(wh_detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(wh_detail.data["total_products"], 3)
+        self.assertEqual(len(wh_detail.data["products"]), 3)
+
+    def test_excel_upload_same_product_to_different_warehouses_and_legacy_preservation(self):
+        wh1 = Warehouse.objects.create(
+            company=self.company,
+            code="WH-001",
+            warehouse_name="Riyadh Central Warehouse",
+            storage_capacity="400",
+            status="active",
+        )
+        wh2 = Warehouse.objects.create(
+            company=self.company,
+            code="WH-002",
+            warehouse_name="Jeddah Distribution Center",
+            storage_capacity="200",
+            status="active",
+        )
+        wh3 = Warehouse.objects.create(
+            company=self.company,
+            code="WH-003",
+            warehouse_name="Dammam Warehouse",
+            storage_capacity="100",
+            status="active",
+        )
+
+        # Existing legacy product with 50 unbatched units in WH-001
+        legacy_prd = Product.objects.create(
+            company=self.company,
+            code="PRD-LEGACY",
+            product_name="Legacy Valve",
+            product_type="product",
+            warehouse=wh1,
+            cost_price=Decimal("20.00"),
+            current_stock=Decimal("50.00"),
+        )
+
+        upload = self._make_excel_upload_file(
+            [
+                ["PRD-MULTI", "Steel Beam", "WH-001", "B-101", 100],
+                ["PRD-MULTI", "Steel Beam", "Jeddah Distribution Center", "B-102", 60],
+                ["PRD-MULTI", "Steel Beam", "WH-003", "B-103", 40],
+                ["PRD-LEGACY", "Legacy Valve", "WH-002", "B-201", 25],
+            ]
+        )
+
+        res = self.client.post(
+            "/api/finance/warehouse/upload-stock/",
+            {"file": upload},
+            format="multipart",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["products_created"], 1)
+        self.assertEqual(res.data["products_updated"], 1)
+        self.assertEqual(res.data["warehouses_affected"], 3)
+
+        # Verify Product List shows aggregated stock + multi-warehouse/batch info
+        prd_res = self.client.get("/api/finance/product/")
+        self.assertEqual(prd_res.status_code, status.HTTP_200_OK)
+        by_code = {p["code"]: p for p in prd_res.data["results"]}
+
+        multi = by_code["PRD-MULTI"]
+        self.assertEqual(Decimal(multi["current_stock"]), Decimal("200.00"))
+        self.assertEqual(multi["batch_number"], "B-101, B-102, B-103")
+        self.assertIn("Riyadh Central Warehouse", multi["warehouse_name"])
+        self.assertIn("Jeddah Distribution Center", multi["warehouse_name"])
+        self.assertIn("Dammam Warehouse", multi["warehouse_name"])
+        self.assertEqual(len(multi["batches"]), 3)
+
+        # Filtering Product List by ANY of the 3 warehouses finds PRD-MULTI
+        for target_wh in (wh1, wh2, wh3):
+            flt = self.client.get(f"/api/finance/product/?warehouse={target_wh.id}")
+            self.assertIn("PRD-MULTI", [p["code"] for p in flt.data["results"]])
+
+        # Legacy stock in WH-001 was preserved alongside new WH-002 stock
+        legacy_prd.refresh_from_db()
+        self.assertEqual(legacy_prd.current_stock, Decimal("75.00"))
+
+        # Verify each warehouse reflects only its own units and product counts
+        wh_res = self.client.get("/api/finance/warehouse/")
+        rows_by_code = {w["code"]: w for w in wh_res.data["results"]}
+        self.assertEqual(rows_by_code["WH-001"]["total_units"], "150.00")
+        self.assertEqual(rows_by_code["WH-001"]["total_products"], 2)
+        self.assertEqual(rows_by_code["WH-002"]["total_units"], "85.00")
+        self.assertEqual(rows_by_code["WH-002"]["total_products"], 2)
+        self.assertEqual(rows_by_code["WH-003"]["total_units"], "40.00")
+        self.assertEqual(rows_by_code["WH-003"]["total_products"], 1)
+        self.assertEqual(
+            Decimal(rows_by_code["WH-002"]["stock_value"]),
+            Decimal("25.00") * Decimal("20.00"),
+        )
+
+        # Warehouse detail lists exact products in WH-002
+        wh2_detail = self.client.get(f"/api/finance/warehouse/{wh2.id}/")
+        self.assertEqual(wh2_detail.status_code, status.HTTP_200_OK)
+        detail_products = {p["code"]: p for p in wh2_detail.data["products"]}
+        self.assertEqual(set(detail_products.keys()), {"PRD-MULTI", "PRD-LEGACY"})
+        self.assertEqual(detail_products["PRD-MULTI"]["current_stock"], "60.00")
+        self.assertEqual(detail_products["PRD-LEGACY"]["current_stock"], "25.00")
+
+    def test_excel_upload_multiple_batches_duplicate_rows_and_reupload(self):
+        wh = Warehouse.objects.create(
+            company=self.company,
+            code="WH-001",
+            warehouse_name="Main WH",
+            status="active",
+        )
+
+        # Two different batches + split rows for B1 in the same Excel file
+        upload1 = self._make_excel_upload_file(
+            [
+                ["PRD-B1", "Cable Coil", "WH-001", "B1", 30],
+                ["PRD-B1", "Cable Coil", "WH-001", "B1", 20],
+                ["PRD-B1", "Cable Coil", "WH-001", "B2", 15],
+            ]
+        )
+        res1 = self.client.post(
+            "/api/finance/warehouse/upload-stock/",
+            {"file": upload1},
+            format="multipart",
+        )
+        self.assertEqual(res1.status_code, status.HTTP_200_OK)
+        self.assertEqual(res1.data["batches_created"], 2)
+
+        prd = Product.objects.get(company=self.company, code="PRD-B1")
+        self.assertEqual(prd.current_stock, Decimal("65.00"))
+        self.assertEqual(
+            ProductBatch.objects.get(product=prd, warehouse=wh, batch_number="B1").current_stock,
+            Decimal("50.00"),
+        )
+
+        # Re-upload in default update mode sets B1 to 40 cleanly
+        upload2 = self._make_excel_upload_file(
+            [["PRD-B1", "Cable Coil", "WH-001", "B1", 40]]
+        )
+        res2 = self.client.post(
+            "/api/finance/warehouse/upload-stock/",
+            {"file": upload2},
+            format="multipart",
+        )
+        self.assertEqual(res2.status_code, status.HTTP_200_OK)
+        self.assertEqual(res2.data["batches_updated"], 1)
+        prd.refresh_from_db()
+        self.assertEqual(prd.current_stock, Decimal("55.00"))  # 40 (B1) + 15 (B2)
+
+        # Upload with mode=add increments B1 by 10 -> 50
+        upload3 = self._make_excel_upload_file(
+            [["PRD-B1", "Cable Coil", "WH-001", "B1", 10]]
+        )
+        res3 = self.client.post(
+            "/api/finance/warehouse/upload-stock/?mode=add",
+            {"file": upload3},
+            format="multipart",
+        )
+        self.assertEqual(res3.status_code, status.HTTP_200_OK)
+        prd.refresh_from_db()
+        self.assertEqual(prd.current_stock, Decimal("65.00"))
+
+    def test_excel_upload_validation_errors_and_atomic_rollback(self):
+        Warehouse.objects.create(
+            company=self.company,
+            code="WH-001",
+            warehouse_name="Main WH",
+            status="active",
+        )
+        other_company = Company.objects.create(name="Other Co", email="other2@co.com")
+        Warehouse.objects.create(
+            company=other_company,
+            code="WH-OTHER",
+            warehouse_name="Other WH",
+            status="active",
+        )
+        Product.objects.create(
+            company=self.company,
+            code="SRV-001",
+            product_name="Installation Service",
+            product_type="service",
+        )
+
+        # Mix one valid row + multiple invalid rows -> entire upload must roll back
+        bad_upload = self._make_excel_upload_file(
+            [
+                ["PRD-VALID", "Valid Product", "WH-001", "B1", 10],
+                ["PRD-BAD-WH", "Bad WH Item", "WH-OTHER", "B1", 10],
+                ["PRD-NEG", "Negative Qty Item", "WH-001", "B1", -5],
+                ["PRD-NO-NAME", "", "WH-001", "B1", 5],
+                ["SRV-001", "Installation Service", "WH-001", "B1", 5],
+            ]
+        )
+        res = self.client.post(
+            "/api/finance/warehouse/upload-stock/",
+            {"file": bad_upload},
+            format="multipart",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("errors", res.data)
+        self.assertEqual(len(res.data["errors"]), 4)
+        # Valid row from same file must NOT be persisted
+        self.assertFalse(Product.objects.filter(company=self.company, code="PRD-VALID").exists())
+
+        # Missing required headers rejected cleanly
+        wrong_cols = self._make_excel_upload_file(
+            [["A", "B"]],
+            headers=["Foo", "Bar"],
+        )
+        res_hdr = self.client.post(
+            "/api/finance/warehouse/upload-stock/",
+            {"file": wrong_cols},
+            format="multipart",
+        )
+        self.assertEqual(res_hdr.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("file", res_hdr.data)
+
+    def test_excel_upload_populates_full_product_list_columns(self):
+        wh1 = Warehouse.objects.create(
+            company=self.company,
+            code="WH-001",
+            warehouse_name="Riyadh Central Warehouse",
+            status="active",
+        )
+        wh2 = Warehouse.objects.create(
+            company=self.company,
+            code="WH-002",
+            warehouse_name="SulaikhaManzil",
+            status="active",
+        )
+
+        # Create an initial product with blank metadata (simulating minimal upload)
+        Product.objects.create(
+            company=self.company,
+            code="PRD-META-1",
+            product_name="Aluminum Sheet 2mm",
+            product_type="product",
+            cost_price=Decimal("0.00"),
+            selling_price=Decimal("0.00"),
+        )
+
+        upload = self._make_excel_upload_file(
+            [
+                [
+                    "PRD-META-1",
+                    "Aluminum Sheet 2mm",
+                    "Raw Materials",
+                    "Kg",
+                    "76061200",
+                    "WH-001",
+                    "BATCH-M1",
+                    50,
+                    "120.00",
+                    "175.00",
+                ],
+                [
+                    "PRD-META-2",
+                    "Copper Busbar",
+                    "Electrical",
+                    "Meter",
+                    "74071000",
+                    "WH-002",
+                    "BATCH-M2",
+                    25,
+                    "310.00",
+                    "420.00",
+                ],
+            ],
+            headers=[
+                "Product code",
+                "Item",
+                "Category",
+                "Unit",
+                "HSN/SAC",
+                "Warehouse",
+                "Batch",
+                "Qty",
+                "Cost Price",
+                "Selling Price",
+            ],
+        )
+
+        res = self.client.post(
+            "/api/finance/warehouse/upload-stock/",
+            {"file": upload},
+            format="multipart",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        prd_res = self.client.get("/api/finance/product/")
+        self.assertEqual(prd_res.status_code, status.HTTP_200_OK)
+        by_code = {p["code"]: p for p in prd_res.data["results"]}
+
+        p1 = by_code["PRD-META-1"]
+        self.assertEqual(p1["category_name"], "Raw Materials")
+        self.assertEqual(p1["unit"], "Kg")
+        self.assertEqual(p1["hsn_sac_code"], "76061200")
+        self.assertEqual(p1["cost_price"], "120.00")
+        self.assertEqual(p1["selling_price"], "175.00")
+        self.assertEqual(p1["batch_number"], "BATCH-M1")
+        self.assertEqual(p1["warehouse_name"], "Riyadh Central Warehouse")
+
+        p2 = by_code["PRD-META-2"]
+        self.assertEqual(p2["category_name"], "Electrical")
+        self.assertEqual(p2["unit"], "Meter")
+        self.assertEqual(p2["hsn_sac_code"], "74071000")
+        self.assertEqual(p2["cost_price"], "310.00")
+        self.assertEqual(p2["selling_price"], "420.00")
+        self.assertEqual(p2["batch_number"], "BATCH-M2")
+        self.assertEqual(p2["warehouse_name"], "SulaikhaManzil")
+
+        # Warehouse stock value uses updated cost_price
+        wh1_detail = self.client.get(f"/api/finance/warehouse/{wh1.id}/")
+        self.assertEqual(Decimal(wh1_detail.data["stock_value"]), Decimal("6000.00"))
+        wh2_detail = self.client.get(f"/api/finance/warehouse/{wh2.id}/")
+        self.assertEqual(Decimal(wh2_detail.data["stock_value"]), Decimal("7750.00"))

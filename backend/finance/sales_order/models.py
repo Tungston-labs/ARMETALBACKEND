@@ -47,14 +47,18 @@ class SalesOrder(TimeStampedModel):
 
     quotation = models.ForeignKey(
         "quotation.Quotation",
-        on_delete=models.PROTECT,
-        related_name="sales_orders"
+        on_delete=models.SET_NULL,
+        related_name="sales_orders",
+        null=True,
+        blank=True
     )
 
     customer = models.ForeignKey(
         "customer.Customer",
-        on_delete=models.PROTECT,
-        related_name="sales_orders"
+        on_delete=models.SET_NULL,
+        related_name="sales_orders",
+        null=True,
+        blank=True
     )
 
     warehouse = models.ForeignKey(
@@ -371,6 +375,7 @@ class SalesOrder(TimeStampedModel):
                     "company",
                     "quotation"
                 ],
+                condition=models.Q(quotation__isnull=False),
                 name="unique_sales_order_per_quotation"
             )
         ]

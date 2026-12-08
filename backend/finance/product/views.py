@@ -1,4 +1,3 @@
-
 from django.db import transaction
 from django.db.models import (
     F,
@@ -12,14 +11,14 @@ from django.db.models import (
 )
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
+from django_filters import rest_framework as df_filters
+from django_filters.rest_framework import DjangoFilterBackend
 
 from rest_framework import generics, filters, status
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
-
-from django_filters.rest_framework import DjangoFilterBackend
 
 from drf_spectacular.utils import (
     extend_schema,
@@ -33,8 +32,27 @@ from .serializers import (
     ProductSerializer,
     ProductBatchSerializer,
 )
+from .utils import sync_product_stock_from_batches
 
 from shared.pagination import CustomPagination
+
+
+class ProductFilter(df_filters.FilterSet):
+    warehouse = df_filters.NumberFilter(method="filter_warehouse")
+
+    class Meta:
+        model = Product
+        fields = ["product_type", "category", "warehouse", "unit"]
+
+    def filter_warehouse(self, queryset, name, value):
+        if value is None:
+            return queryset
+        batch_product_ids = ProductBatch.objects.filter(
+            warehouse_id=value
+        ).values("product_id")
+        return queryset.filter(
+            Q(warehouse_id=value) | Q(id__in=batch_product_ids)
+        )
 
 
 def get_company_product_queryset(user, company_id=None):
@@ -199,12 +217,7 @@ class ProductListCreateView(generics.ListCreateAPIView):
         filters.OrderingFilter,
     ]
 
-    filterset_fields = [
-        "product_type",
-        "category",
-        "warehouse",
-        "unit",
-    ]
+    filterset_class = ProductFilter
 
     search_fields = [
         "product_name",
@@ -213,6 +226,7 @@ class ProductListCreateView(generics.ListCreateAPIView):
         "brand",
         "supplier",
         "hsn_sac_code",
+        "batches__batch_number",
     ]
 
     ordering_fields = [
@@ -312,14 +326,16 @@ class ProductListCreateView(generics.ListCreateAPIView):
                     )
                 )
 
-        return qs.select_related(
-            "company",
-            "category",
-            "sub_category",
-            "warehouse",
-            "created_by",
-        ).prefetch_related(
-            "batches__warehouse"
+        return (
+            qs.select_related(
+                "company",
+                "category",
+                "sub_category",
+                "warehouse",
+                "created_by",
+            )
+            .prefetch_related("batches__warehouse")
+            .distinct()
         )
 
     def perform_create(self, serializer):
@@ -499,14 +515,16 @@ class ProductDetailView(generics.RetrieveUpdateDestroyAPIView):
 
             qs = Product.objects.none()
 
-        return qs.select_related(
-            "company",
-            "category",
-            "sub_category",
-            "warehouse",
-            "created_by",
-        ).prefetch_related(
-            "batches__warehouse"
+        return (
+            qs.select_related(
+                "company",
+                "category",
+                "sub_category",
+                "warehouse",
+                "created_by",
+            )
+            .prefetch_related("batches__warehouse")
+            .distinct()
         )
 
     @extend_schema(
@@ -661,6 +679,8 @@ class ProductBatchListCreateView(generics.ListCreateAPIView):
             created_by=request.user
         )
 
+        sync_product_stock_from_batches(product)
+
         response_serializer = self.get_serializer(
             batch
         )
@@ -704,6 +724,7 @@ class ProductBatchDetailView(generics.RetrieveUpdateAPIView):
             "warehouse"
         )
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
 
         partial = kwargs.pop(
@@ -724,6 +745,8 @@ class ProductBatchDetailView(generics.RetrieveUpdateAPIView):
         )
 
         serializer.save()
+
+        sync_product_stock_from_batches(instance.product)
 
         return Response(
             serializer.data

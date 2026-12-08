@@ -4,7 +4,18 @@ import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import openpyxl
-from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum, Value
+from django.db.models import (
+    Case,
+    DecimalField,
+    Exists,
+    ExpressionWrapper,
+    F,
+    OuterRef,
+    Subquery,
+    Sum,
+    Value,
+    When,
+)
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 
@@ -81,51 +92,331 @@ def get_scoped_warehouse_queryset(request):
 
 def annotate_warehouse_queryset(qs):
     """
-    Annotates a Warehouse queryset with aggregated `total_units`, `stock_value`,
-    and product stock status counts for physical products (`product_type='product'`).
+    Annotates a Warehouse queryset with aggregated `total_units` and `stock_value`
+    for physical products (`product_type='product'`), combining batch-level warehouse
+    stock (`ProductBatch`) and unbatched legacy product stock (`Product` without batches).
     """
+    from finance.product.models import Product, ProductBatch
+
+    batch_cost = Case(
+        When(cost_price__gt=0, then=F("cost_price")),
+        default=F("product__cost_price"),
+        output_field=DecimalField(max_digits=12, decimal_places=2),
+    )
+
+    batch_units_sq = (
+        ProductBatch.objects.filter(
+            warehouse_id=OuterRef("pk"),
+            product__product_type="product",
+            status="active",
+        )
+        .values("warehouse_id")
+        .annotate(total=Sum("current_stock"))
+        .values("total")[:1]
+    )
+
+    batch_value_sq = (
+        ProductBatch.objects.filter(
+            warehouse_id=OuterRef("pk"),
+            product__product_type="product",
+            status="active",
+        )
+        .values("warehouse_id")
+        .annotate(
+            total=Sum(
+                ExpressionWrapper(
+                    F("current_stock") * batch_cost,
+                    output_field=DecimalField(max_digits=24, decimal_places=4),
+                )
+            )
+        )
+        .values("total")[:1]
+    )
+
+    has_batches = ProductBatch.objects.filter(product_id=OuterRef("pk"))
+
+    legacy_units_sq = (
+        Product.objects.filter(
+            warehouse_id=OuterRef("pk"),
+            product_type="product",
+        )
+        .filter(~Exists(has_batches))
+        .values("warehouse_id")
+        .annotate(total=Sum("current_stock"))
+        .values("total")[:1]
+    )
+
+    legacy_value_sq = (
+        Product.objects.filter(
+            warehouse_id=OuterRef("pk"),
+            product_type="product",
+        )
+        .filter(~Exists(has_batches))
+        .values("warehouse_id")
+        .annotate(
+            total=Sum(
+                ExpressionWrapper(
+                    F("current_stock") * F("cost_price"),
+                    output_field=DecimalField(max_digits=24, decimal_places=4),
+                )
+            )
+        )
+        .values("total")[:1]
+    )
+
     return qs.select_related("created_by", "company").annotate(
-        total_units=Coalesce(
-            Sum(
-                "products__current_stock",
-                filter=Q(products__product_type="product"),
+        total_units=ExpressionWrapper(
+            Coalesce(
+                Subquery(
+                    batch_units_sq,
+                    output_field=DecimalField(max_digits=20, decimal_places=2),
+                ),
+                Value(ZERO_DECIMAL),
+                output_field=DecimalField(max_digits=20, decimal_places=2),
+            )
+            + Coalesce(
+                Subquery(
+                    legacy_units_sq,
+                    output_field=DecimalField(max_digits=20, decimal_places=2),
+                ),
+                Value(ZERO_DECIMAL),
+                output_field=DecimalField(max_digits=20, decimal_places=2),
             ),
-            Value(ZERO_DECIMAL),
             output_field=DecimalField(max_digits=20, decimal_places=2),
         ),
-        stock_value=Coalesce(
-            Sum(
-                ExpressionWrapper(
-                    F("products__current_stock") * F("products__cost_price"),
-                    output_field=DecimalField(max_digits=24, decimal_places=4),
+        stock_value=ExpressionWrapper(
+            Coalesce(
+                Subquery(
+                    batch_value_sq,
+                    output_field=DecimalField(max_digits=32, decimal_places=4),
                 ),
-                filter=Q(products__product_type="product"),
+                Value(ZERO_DECIMAL),
+                output_field=DecimalField(max_digits=32, decimal_places=4),
+            )
+            + Coalesce(
+                Subquery(
+                    legacy_value_sq,
+                    output_field=DecimalField(max_digits=32, decimal_places=4),
+                ),
+                Value(ZERO_DECIMAL),
+                output_field=DecimalField(max_digits=32, decimal_places=4),
             ),
-            Value(ZERO_DECIMAL),
             output_field=DecimalField(max_digits=32, decimal_places=4),
         ),
-        total_products=Count(
-            "products",
-            filter=Q(products__product_type="product"),
-            distinct=True,
-        ),
-        low_stock_products=Count(
-            "products",
-            filter=(
-                Q(products__product_type="product", products__current_stock__gt=0)
-                & (
-                    Q(products__current_stock__lt=10)
-                    | Q(products__current_stock__lt=F("products__reorder_level"))
-                )
-            ),
-            distinct=True,
-        ),
-        out_of_stock_products=Count(
-            "products",
-            filter=Q(products__product_type="product", products__current_stock__lte=0),
-            distinct=True,
-        ),
     )
+
+
+def compute_warehouse_product_stats_bulk(warehouse_ids):
+    """
+    Computes per-warehouse total_units, stock_value, total_products,
+    low_stock_products, and out_of_stock_products across both batched
+    (ProductBatch) and unbatched legacy Product records without Cartesian joins.
+    """
+    from finance.product.models import Product, ProductBatch
+
+    stats = {
+        wh_id: {
+            "total_units": ZERO_DECIMAL,
+            "stock_value": ZERO_DECIMAL,
+            "total_products": 0,
+            "low_stock_products": 0,
+            "out_of_stock_products": 0,
+        }
+        for wh_id in warehouse_ids
+    }
+    if not warehouse_ids:
+        return stats
+
+    batch_cost = Case(
+        When(cost_price__gt=0, then=F("cost_price")),
+        default=F("product__cost_price"),
+        output_field=DecimalField(max_digits=12, decimal_places=2),
+    )
+
+    batch_rows = (
+        ProductBatch.objects.filter(
+            warehouse_id__in=warehouse_ids,
+            product__product_type="product",
+            status="active",
+        )
+        .values("warehouse_id", "product_id", "product__reorder_level")
+        .annotate(
+            qty=Coalesce(
+                Sum("current_stock"),
+                Value(ZERO_DECIMAL),
+                output_field=DecimalField(max_digits=20, decimal_places=2),
+            ),
+            val=Coalesce(
+                Sum(
+                    ExpressionWrapper(
+                        F("current_stock") * batch_cost,
+                        output_field=DecimalField(max_digits=24, decimal_places=4),
+                    )
+                ),
+                Value(ZERO_DECIMAL),
+                output_field=DecimalField(max_digits=32, decimal_places=4),
+            ),
+        )
+    )
+
+    for row in batch_rows:
+        wh_id = row["warehouse_id"]
+        entry = stats.get(wh_id)
+        if not entry:
+            continue
+        qty = Decimal(row["qty"] or 0)
+        val = Decimal(row["val"] or 0)
+        reorder = row["product__reorder_level"] or 0
+
+        entry["total_units"] += qty
+        entry["stock_value"] += val
+        entry["total_products"] += 1
+        if qty <= Decimal("0"):
+            entry["out_of_stock_products"] += 1
+        elif qty < Decimal("10") or qty < Decimal(reorder):
+            entry["low_stock_products"] += 1
+
+    has_batches = ProductBatch.objects.filter(product_id=OuterRef("pk"))
+    legacy_rows = (
+        Product.objects.filter(
+            warehouse_id__in=warehouse_ids,
+            product_type="product",
+        )
+        .filter(~Exists(has_batches))
+        .values("warehouse_id", "id", "current_stock", "cost_price", "reorder_level")
+    )
+
+    for row in legacy_rows:
+        wh_id = row["warehouse_id"]
+        entry = stats.get(wh_id)
+        if not entry:
+            continue
+        qty = Decimal(row["current_stock"] or 0)
+        cost = Decimal(row["cost_price"] or 0)
+        reorder = row["reorder_level"] or 0
+
+        entry["total_units"] += qty
+        entry["stock_value"] += qty * cost
+        entry["total_products"] += 1
+        if qty <= Decimal("0"):
+            entry["out_of_stock_products"] += 1
+        elif qty < Decimal("10") or qty < Decimal(reorder):
+            entry["low_stock_products"] += 1
+
+    return stats
+
+
+def get_warehouse_products_breakdown(warehouse):
+    """
+    Returns product & batch breakdown for a single Warehouse (for detail view).
+    """
+    from finance.product.models import Product, ProductBatch
+
+    if not warehouse or not getattr(warehouse, "pk", None):
+        return []
+
+    batches = list(
+        ProductBatch.objects.filter(
+            warehouse=warehouse,
+            product__product_type="product",
+            status="active",
+        )
+        .select_related("product", "product__category")
+        .order_by("product__product_name", "id")
+    )
+
+    grouped = {}
+    for batch in batches:
+        prod = batch.product
+        if prod.id not in grouped:
+            grouped[prod.id] = {
+                "id": prod.id,
+                "code": prod.code,
+                "product_name": prod.product_name,
+                "sku": prod.sku,
+                "category": prod.category_id,
+                "category_name": prod.category.category_name if prod.category else None,
+                "unit": prod.unit,
+                "cost_price": f"{Decimal(prod.cost_price or 0):.2f}",
+                "selling_price": f"{Decimal(prod.selling_price or 0):.2f}",
+                "reorder_level": prod.reorder_level,
+                "_qty": ZERO_DECIMAL,
+                "_val": ZERO_DECIMAL,
+                "_batch_names": [],
+                "batches": [],
+            }
+        g = grouped[prod.id]
+        qty = Decimal(batch.current_stock or 0)
+        eff_cost = Decimal(batch.cost_price or 0)
+        if eff_cost <= 0:
+            eff_cost = Decimal(prod.cost_price or 0)
+        g["_qty"] += qty
+        g["_val"] += qty * eff_cost
+        b_num = (batch.batch_number or "").strip()
+        if b_num and b_num not in g["_batch_names"]:
+            g["_batch_names"].append(b_num)
+        g["batches"].append(
+            {
+                "id": batch.id,
+                "batch_number": batch.batch_number,
+                "opening_stock_qty": f"{Decimal(batch.opening_stock_qty or 0):.2f}",
+                "current_stock": f"{qty:.2f}",
+                "reserved_qty": f"{Decimal(batch.reserved_qty or 0):.2f}",
+                "status": batch.status,
+                "cost_price": f"{eff_cost:.2f}",
+                "selling_price": f"{Decimal(batch.selling_price or prod.selling_price or 0):.2f}",
+                "expiry_date": batch.expiry_date.isoformat() if batch.expiry_date else None,
+            }
+        )
+
+    has_batches = ProductBatch.objects.filter(product_id=OuterRef("pk"))
+    legacy_products = (
+        Product.objects.filter(warehouse=warehouse, product_type="product")
+        .filter(~Exists(has_batches))
+        .select_related("category")
+        .order_by("product_name", "id")
+    )
+    for prod in legacy_products:
+        if prod.id in grouped:
+            continue
+        qty = Decimal(prod.current_stock or 0)
+        cost = Decimal(prod.cost_price or 0)
+        grouped[prod.id] = {
+            "id": prod.id,
+            "code": prod.code,
+            "product_name": prod.product_name,
+            "sku": prod.sku,
+            "category": prod.category_id,
+            "category_name": prod.category.category_name if prod.category else None,
+            "unit": prod.unit,
+            "cost_price": f"{cost:.2f}",
+            "selling_price": f"{Decimal(prod.selling_price or 0):.2f}",
+            "reorder_level": prod.reorder_level,
+            "_qty": qty,
+            "_val": qty * cost,
+            "_batch_names": [],
+            "batches": [],
+        }
+
+    items = []
+    for g in grouped.values():
+        qty = g.pop("_qty")
+        val = g.pop("_val").quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        batch_names = g.pop("_batch_names")
+        if qty <= 0:
+            stk_status = "Out of Stock"
+        elif qty < 10 or qty < Decimal(g["reorder_level"] or 0):
+            stk_status = "Low Stock"
+        else:
+            stk_status = "In Stock"
+        g["current_stock"] = f"{qty:.2f}"
+        g["stock_value"] = f"{val:.2f}"
+        g["stock_status"] = stk_status
+        g["batch_number"] = ", ".join(batch_names)
+        items.append(g)
+
+    items.sort(key=lambda item: (item["product_name"] or "").lower())
+    return items
 
 
 def parse_storage_capacity(raw_value):
