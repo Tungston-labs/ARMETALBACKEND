@@ -460,22 +460,61 @@ class ProductSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance, validated_data):
 
-        batches_data = validated_data.pop(
-            "batches",
-            None
+        batches_data = validated_data.pop("batches", None)
+
+        # Prevent converting a batch-managed product into a service.
+        new_product_type = validated_data.get(
+            "product_type",
+            instance.product_type
         )
 
-        if batches_data is not None:
-
+        if new_product_type == "service" and instance.batches.exists():
             raise serializers.ValidationError({
-                "batches":
-                "Batches must be managed through the separate batch APIs."
+                "product_type": "A product with existing batches cannot be converted into a service."
             })
 
+        # Update normal product fields.
         for attr, value in validated_data.items():
-
             setattr(instance, attr, value)
 
         instance.save()
+
+        # Append new batches; never delete or replace existing batches.
+        if batches_data is not None:
+
+            if instance.product_type == "service" and batches_data:
+                raise serializers.ValidationError({
+                    "batches": "Batches cannot be created for a service."
+                })
+
+            request = self.context.get("request")
+
+            for batch_data in batches_data:
+
+                warehouse = batch_data["warehouse"]
+                batch_number = batch_data["batch_number"]
+
+                # Check for an existing batch in the same warehouse.
+                if ProductBatch.objects.filter(
+                    product=instance,
+                    warehouse=warehouse,
+                    batch_number=batch_number
+                ).exists():
+                    raise serializers.ValidationError({
+                        "batches": (
+                            f"Batch '{batch_number}' already exists "
+                            f"in warehouse '{warehouse}'."
+                        )
+                    })
+
+                ProductBatch.objects.create(
+                    product=instance,
+                    created_by=request.user if request else None,
+                    **batch_data
+                )
+
+            # Recalculate product stock after adding batches.
+            if batches_data:
+                sync_product_stock_from_batches(instance)
 
         return instance

@@ -2,7 +2,7 @@ from django.db import models
 from django.conf import settings
 from django.utils import timezone
 from shared.models import TimeStampedModel
-
+from finance.product.models import ProductBatch
 
 class StockAdjustment(TimeStampedModel):
 
@@ -96,6 +96,13 @@ class StockAdjustment(TimeStampedModel):
         null=True,
         blank=True
     )
+    batch = models.ForeignKey(
+        ProductBatch,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_adjustments"
+    )
 
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -138,7 +145,10 @@ class StockAdjustment(TimeStampedModel):
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return f"{self.code} - {self.product.product_name} ({self.adjustment_type} {self.adjustment_quantity})"
+        return (
+            f"{self.code} - {self.product.product_name} "
+            f"({self.adjustment_type} {self.adjustment_quantity})"
+        )
 
     class Meta:
         db_table = "finance_stock_adjustment"
