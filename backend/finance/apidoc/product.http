@@ -14,7 +14,7 @@ Content-Type: application/json
 ###
 
 # Set variable for JWT access token
-@authToken = Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoiYWNjZXNzIiwiZXhwIjoxNzk2NjUzNTgyLCJpYXQiOjE3OTY2MjQ3ODIsImp0aSI6ImVhNWEzOGZlOTFmZDQ4NTg4NWQ3N2RiNGIyMTg3NjIzIiwidXNlcl9pZCI6MiwiaXNfc3VwZXJhZG1pbiI6ZmFsc2UsImlzX2hyX2FkbWluIjp0cnVlLCJpc19lbXBsb3llZSI6ZmFsc2UsImlzX2hyIjpmYWxzZX0.-E-lWM3nuhBbIgLJ9W37S_nlrt_4h4QzEX-xfdQJ0Lc
+@authToken = Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoiYWNjZXNzIiwiZXhwIjoxNzk2NzMxNDQ0LCJpYXQiOjE3OTY3MDI2NDQsImp0aSI6ImFhMDUyNDQ1ZjhlMTRhZjNiMGE5Y2E5YjRhMWUwYzI2IiwidXNlcl9pZCI6MiwiaXNfc3VwZXJhZG1pbiI6ZmFsc2UsImlzX2hyX2FkbWluIjp0cnVlLCJpc19lbXBsb3llZSI6ZmFsc2UsImlzX2hyIjpmYWxzZX0.AVhLbTwvSBiGno83T_LwvYqVmC5wYLR0S0RWYD7DD-8
 
 
 # ------------------------------------------------------------------------------
