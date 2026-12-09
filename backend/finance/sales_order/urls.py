@@ -8,6 +8,7 @@ from .views import (
     SalesOrderQuotationDetailView,
     SalesOrderCompanyListView,
     SalesOrderCustomerListView,
+    SalesOrderProductListView,
     SalesOrderWarehouseListView,CustomerSalesOrderListView,CustomerSalesOrderSummaryView
 )
 
@@ -74,6 +75,12 @@ urlpatterns = [
         "customers/",
         SalesOrderCustomerListView.as_view(),
         name="sales-order-customer-list"
+    ),
+
+    path(
+        "products/",
+        SalesOrderProductListView.as_view(),
+        name="sales-order-product-list",
     ),
 
     # ---------------------------------------------------------

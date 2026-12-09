@@ -8,6 +8,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 from superadmin.models import Company
 from finance.customer.models import Customer
+from finance.product.models import Product
 from finance.warehouse.models import Warehouse
 from finance.quotation.models import Quotation
 from finance.invoice.models import Invoice
@@ -15,6 +16,7 @@ from .models import SalesOrder
 from .serializers import (
     SalesOrderSerializer,
     SalesOrderListSerializer,
+    SalesOrderProductSerializer,
     SalesOrderQuotationSerializer,CustomerSalesOrderSerializer
 )
 from .filters import SalesOrderFilter
@@ -581,18 +583,10 @@ class SalesOrderCustomerListView(
                     customer.customer_name,
 
                 "email":
-                    getattr(
-                        customer,
-                        "admin_email",
-                        ""
-                    ),
+                    customer.admin_email or customer.financial_email,
 
                 "phone":
-                    getattr(
-                        customer,
-                        "phone",
-                        ""
-                    ),
+                    customer.phno,
 
                 "billing_address":
                     getattr(
@@ -625,6 +619,23 @@ class SalesOrderCustomerListView(
             })
 
         return Response(data)
+
+
+class SalesOrderProductListView(generics.ListAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = SalesOrderProductSerializer
+    pagination_class = None
+    filter_backends = [SearchFilter]
+    search_fields = ["product_name", "code", "sku", "hsn_sac_code"]
+
+    def get_queryset(self):
+        products = Product.objects.order_by("product_name", "id")
+        company = get_company_from_request(self.request)
+        if company:
+            return products.filter(company=company)
+        if is_super_admin(self.request.user):
+            return products
+        return products.none()
 
 
 # =========================================================

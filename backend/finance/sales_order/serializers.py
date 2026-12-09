@@ -10,7 +10,6 @@ from finance.quotation.models import Quotation, QuotationItem
 
 from .models import SalesOrder, SalesOrderItem
 from finance.warehouse.models import Warehouse
-from finance.product.models import Product
 
 # =========================================================
 # HELPERS
@@ -163,6 +162,12 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         allow_null=True
     )
 
+    company = serializers.PrimaryKeyRelatedField(
+        queryset=Company.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+
     quote_reference = serializers.SerializerMethodField()
 
     created_by_name = serializers.SerializerMethodField()
@@ -293,10 +298,18 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             getattr(self.instance, "quotation", None)
         )
 
-        company = attrs.get(
-            "company",
-            getattr(self.instance, "company", None)
+        user = getattr(request, "user", None)
+        company = (
+            attrs.get("company")
+            or getattr(self.instance, "company", None)
+            or getattr(quotation, "company", None)
+            or getattr(user, "company", None)
         )
+        if not company:
+            raise serializers.ValidationError({"company": "Company is required."})
+
+        if not self.instance or "company" in attrs:
+            attrs["company"] = company
 
         customer = attrs.get(
             "customer",
@@ -313,12 +326,6 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         # -----------------------------------------------------
 
         if quotation:
-
-            if not company:
-
-                company = quotation.company
-                attrs["company"] = company
-
             if not customer:
 
                 customer = quotation.customer
@@ -364,19 +371,48 @@ class SalesOrderSerializer(serializers.ModelSerializer):
                         "quotation": "A Sales Order has already been created for this quotation. Each quotation can only be converted into one Sales Order."
                     })
         else:
-            if not company and request and getattr(request.user, "company", None):
-                company = request.user.company
-                attrs["company"] = company
+            if not customer:
+                customer_name = attrs.get(
+                    "customer_name", getattr(self.instance, "customer_name", "")
+                )
+                if not customer_name.strip():
+                    raise serializers.ValidationError({
+                        "customer": "Select a customer or enter a name for a new customer."
+                    })
 
-            customer_name = attrs.get("customer_name") or getattr(self.instance, "customer_name", "")
-            if not customer and not str(customer_name).strip():
-                raise serializers.ValidationError({
-                    "customer": "Customer or Customer Name is required when quotation is not provided."
-                })
+                if not self.instance:
+                    for order_field, customer_field in (
+                        ("customer_name", "customer_name"),
+                        ("customer_phone", "phno"),
+                    ):
+                        max_length = Customer._meta.get_field(customer_field).max_length
+                        if len(attrs.get(order_field, "")) > max_length:
+                            raise serializers.ValidationError({
+                                order_field: f"Ensure this field has no more than {max_length} characters."
+                            })
 
             if customer and company and customer.company_id != company.id:
                 raise serializers.ValidationError({
                     "customer": "Customer does not belong to the selected company."
+                })
+
+        items = attrs.get("items")
+        if items is not None:
+            item_errors = [{} for _ in items]
+            for index, item in enumerate(items):
+                product = item.get("product")
+                if product and product.company_id != company.id:
+                    item_errors[index]["product"] = "Product does not belong to the selected company."
+                if not quotation:
+                    item.pop("quotation_item", None)
+            if any(item_errors):
+                raise serializers.ValidationError({"items": item_errors})
+        elif self.instance and company.id != self.instance.company_id:
+            if self.instance.items.filter(product__isnull=False).exclude(
+                product__company=company
+            ).exists():
+                raise serializers.ValidationError({
+                    "items": "Products must belong to the selected company."
                 })
 
         # -----------------------------------------------------
@@ -433,10 +469,7 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         # COMPANY USER ISOLATION
         # -----------------------------------------------------
 
-        if request and request.user:
-
-            user = request.user
-
+        if user:
             is_super_admin = (
                 getattr(user, "is_super_admin", False)
                 or getattr(user, "is_superadmin", False)
@@ -451,9 +484,8 @@ class SalesOrderSerializer(serializers.ModelSerializer):
                 )
 
                 if (
-                    user_company
-                    and company
-                    and company.id != user_company.id
+                    not user_company
+                    or company.id != user_company.id
                 ):
 
                     raise serializers.ValidationError({
@@ -681,40 +713,6 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         )
 
         # -----------------------------------------------------
-        # GET COMPANY
-        # -----------------------------------------------------
-
-        company = validated_data.get(
-            "company"
-        )
-
-        if not company and quotation:
-
-            company = quotation.company
-
-            validated_data["company"] = company
-
-        elif not company and request and getattr(request.user, "company", None):
-
-            company = request.user.company
-
-            validated_data["company"] = company
-
-        # -----------------------------------------------------
-        # GET CUSTOMER
-        # -----------------------------------------------------
-
-        customer = validated_data.get(
-            "customer"
-        )
-
-        if not customer and quotation:
-
-            customer = quotation.customer
-
-            validated_data["customer"] = customer
-
-        # -----------------------------------------------------
         # CREATED BY
         # -----------------------------------------------------
 
@@ -730,31 +728,25 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             **validated_data
         )
 
-        # Auto-create or link customer if not provided but customer_name is provided
-        if not sales_order.customer and sales_order.customer_name and sales_order.company:
-            try:
-                from finance.customer.models import Customer
-                existing = Customer.objects.filter(
+        if not sales_order.customer:
+            customer_name = sales_order.customer_name.strip()
+            customer = Customer.objects.filter(
+                company=sales_order.company,
+                customer_name__iexact=customer_name,
+            ).first()
+            if customer is None:
+                customer = Customer.objects.create(
                     company=sales_order.company,
-                    customer_name__iexact=sales_order.customer_name.strip()
-                ).first()
-                if existing:
-                    sales_order.customer = existing
-                else:
-                    new_cust = Customer.objects.create(
-                        company=sales_order.company,
-                        customer_name=sales_order.customer_name.strip(),
-                        company_name=sales_order.customer_name.strip(),
-                        billing_address=sales_order.customer_address or "",
-                        phno=sales_order.customer_phone or "",
-                        financial_email=sales_order.customer_email or "",
-                        industry="other",
-                        currency="SAR",
-                        created_by=sales_order.created_by,
-                    )
-                    sales_order.customer = new_cust
-            except Exception:
-                pass
+                    customer_name=customer_name,
+                    company_name=customer_name,
+                    billing_address=sales_order.customer_address,
+                    phno=sales_order.customer_phone,
+                    financial_email=sales_order.customer_email,
+                    industry="other",
+                    currency="SAR",
+                    created_by=sales_order.created_by,
+                )
+            sales_order.customer = customer
 
         self.set_company_snapshot(
             sales_order
@@ -920,6 +912,9 @@ class SalesOrderSerializer(serializers.ModelSerializer):
                     **item_data
                 )
 
+        elif "quotation" in validated_data and instance.quotation_id is None:
+            instance.items.filter(quotation_item__isnull=False).update(quotation_item=None)
+
         # -----------------------------------------------------
         # TOTALS
         # -----------------------------------------------------
@@ -929,6 +924,25 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         instance.update_delivery_status()
 
         return instance
+
+
+class SalesOrderProductSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Product
+        fields = (
+            "id",
+            "code",
+            "product_name",
+            "product_type",
+            "sku",
+            "unit",
+            "description",
+            "hsn_sac_code",
+            "selling_price",
+            "tax_rate",
+            "tax_type",
+        )
+        read_only_fields = fields
 
 
 # =========================================================

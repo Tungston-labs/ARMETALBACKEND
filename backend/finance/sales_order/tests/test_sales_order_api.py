@@ -32,6 +32,7 @@ SUMMARY_URL = "/api/finance/sales-order/summary/"
 QUOTATIONS_URL = "/api/finance/sales-order/quotations/"
 COMPANIES_URL = "/api/finance/sales-order/companies/"
 CUSTOMERS_URL = "/api/finance/sales-order/customers/"
+PRODUCTS_URL = "/api/finance/sales-order/products/"
 WAREHOUSES_URL = "/api/finance/sales-order/warehouses/"
 
 CUSTOMER_ORDERS_URL = (
@@ -626,15 +627,8 @@ def test_create_sales_order_auto_prefills_company_and_customer(
     quotation,
     warehouse,
 ):
-    """
-    The current serializer requires company/customer at DRF field
-    validation level, so this test sends them explicitly.
-    The serializer itself also confirms they match the quotation.
-    """
     payload = {
         "quotation": quotation.id,
-        "company": company.id,
-        "customer": customer.id,
         "warehouse": warehouse.id,
         "order_date": "2026-02-01",
         "delivery_date": "2026-02-10",
@@ -2231,6 +2225,70 @@ def test_other_company_user_customer_summary_is_empty(
     ) == Decimal("0")
 
 
+@pytest.mark.django_db
+def test_direct_order_product_choices_are_searchable_and_company_scoped(
+    authenticated_client, product, second_product
+):
+    response = authenticated_client.get(
+        PRODUCTS_URL, {"company": second_product.company_id}
+    )
+
+    choices = get_list_results(response)
+    assert [choice["id"] for choice in choices] == [product.id]
+    assert choices[0]["selling_price"] == "500.00"
+    assert choices[0]["hsn_sac_code"] == product.hsn_sac_code
+
+    assert get_list_results(
+        authenticated_client.get(PRODUCTS_URL, {"search": product.sku})
+    ) == choices
+    assert get_list_results(
+        authenticated_client.get(PRODUCTS_URL, {"search": "no matching product"})
+    ) == []
+
+
+@pytest.mark.django_db
+def test_direct_order_rejects_product_from_another_company(
+    authenticated_client, customer, second_product
+):
+    response = authenticated_client.post(
+        SALES_ORDER_URL,
+        {
+            "customer": customer.id,
+            "order_date": "2026-11-25",
+            "items": [{"product": second_product.id, "quantity": "1.00", "rate": "100.00"}],
+        },
+        format="json",
+    )
+
+    assert response.status_code == 400
+    assert "product" in response.data["items"][0]
+    assert not SalesOrder.objects.exists()
+
+
+@pytest.mark.django_db
+def test_direct_order_rolls_back_new_customer_when_stock_is_insufficient(
+    authenticated_client, company, product
+):
+    response = authenticated_client.post(
+        SALES_ORDER_URL,
+        {
+            "customer_name": "New Customer",
+            "order_date": "2026-11-25",
+            "items": [{
+                "product": product.id,
+                "quantity": str(product.current_stock + 1),
+                "rate": "100.00",
+            }],
+        },
+        format="json",
+    )
+
+    assert response.status_code == 400
+    assert "stock" in response.data
+    assert not SalesOrder.objects.exists()
+    assert not Customer.objects.filter(company=company, customer_name="New Customer").exists()
+
+
 # ============================================================
 # SALES ORDER WITHOUT QUOTATION (DIRECT ORDER)
 # ============================================================
@@ -2245,7 +2303,7 @@ def test_create_sales_order_without_quotation(
 ):
     payload = {
         "customer": customer.id,
-        "company": company.id,
+        "company": None,
         "warehouse": warehouse.id,
         "order_date": "2026-11-25",
         "delivery_date": "2026-11-30",
@@ -2271,6 +2329,7 @@ def test_create_sales_order_without_quotation(
     assert response.status_code == 201, response.data
     data = response.data
     assert data["quotation"] is None
+    assert data["company"] == company.id
     assert data["quote_reference"] == ""
     assert data["customer"] == customer.id
     assert len(data["items"]) == 1
@@ -2298,7 +2357,6 @@ def test_create_sales_order_with_new_customer(
         "customer_name": "Brand New Client FZE",
         "customer_phone": "+966500000000",
         "customer_address": "Riyadh, KSA",
-        "company": company.id,
         "warehouse": warehouse.id,
         "order_date": "2026-11-25",
         "delivery_date": "2026-11-30",
@@ -2326,5 +2384,11 @@ def test_create_sales_order_with_new_customer(
     assert data["customer_name"] == "Brand New Client FZE"
     assert data["customer_phone"] == "+966500000000"
     assert data["customer_address"] == "Riyadh, KSA"
-    assert data["customer"] is not None  # Auto-created/linked
+    customer = Customer.objects.get(pk=data["customer"], company=company)
+    assert customer.customer_name == "Brand New Client FZE"
+    choices = get_list_results(authenticated_client.get(CUSTOMERS_URL))
+    assert any(
+        choice["id"] == customer.id and choice["phone"] == customer.phno
+        for choice in choices
+    )
 
