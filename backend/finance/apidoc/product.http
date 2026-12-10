@@ -60,7 +60,7 @@ Content-Type: application/json
     "unit": "PCS",
     "hsn_sac_code": "85176290",
     "reorder_level": 10,
-    "tax_type": "vat",
+    "tax_type": "vat",  
     "tax_rate": "15.00",
     "batches": [
         {
