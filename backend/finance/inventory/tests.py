@@ -4,7 +4,7 @@ from superadmin.models import Company
 from user.models import User
 from finance.warehouse.models import Warehouse
 from finance.category.models import Category
-from finance.product.models import Product
+from finance.product.models import Product, ProductBatch
 from finance.inventory.models import StockAdjustment
 
 
@@ -48,6 +48,77 @@ class InventoryAPITestCase(APITestCase):
             unit="PCS"
         )
         self.client.force_authenticate(user=self.user)
+
+    def test_stock_adjustment_options_filter_warehouses_and_batches(self):
+        second_warehouse = Warehouse.objects.create(
+            company=self.company, warehouse_name="Second Warehouse"
+        )
+        unrelated_warehouse = Warehouse.objects.create(
+            company=self.company, warehouse_name="Unrelated Warehouse"
+        )
+        other_product = Product.objects.create(
+            company=self.company, product_name="Other Product", product_type="product"
+        )
+        batch = ProductBatch.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            batch_number="SELECTABLE",
+            current_stock=0,
+        )
+        ProductBatch.objects.create(
+            product=self.product, warehouse=second_warehouse, batch_number="SECOND"
+        )
+        ProductBatch.objects.create(
+            product=self.product, warehouse=self.warehouse, batch_number="INACTIVE",
+            status="inactive",
+        )
+        ProductBatch.objects.create(
+            product=self.product, warehouse=unrelated_warehouse, batch_number="INACTIVE-ONLY",
+            status="inactive",
+        )
+        ProductBatch.objects.create(
+            product=other_product, warehouse=self.warehouse, batch_number="OTHER"
+        )
+
+        url = f"/api/finance/inventory/adjustments/products/{self.product.id}/options/"
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertCountEqual(
+            [warehouse["id"] for warehouse in response.data["warehouses"]],
+            [self.warehouse.id, second_warehouse.id],
+        )
+        self.assertTrue(response.data["batch_required"])
+        self.assertEqual(response.data["batches"], [])
+
+        response = self.client.get(url, {"warehouse": self.warehouse.id})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([item["id"] for item in response.data["batches"]], [batch.id])
+        self.assertEqual(response.data["batches"][0]["current_stock"], "0.00")
+
+        response = self.client.get(url, {"warehouse": unrelated_warehouse.id})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["batches"], [])
+
+    def test_stock_adjustment_options_for_a_product_without_batches(self):
+        Warehouse.objects.create(company=self.company, warehouse_name="Other Warehouse")
+        url = f"/api/finance/inventory/adjustments/products/{self.product.id}/options/"
+        response = self.client.get(url, {"warehouse": self.warehouse.id})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [warehouse["id"] for warehouse in response.data["warehouses"]],
+            [self.warehouse.id],
+        )
+        self.assertFalse(response.data["batch_required"])
+        self.assertEqual(response.data["batches"], [])
+        self.assertEqual(self.client.get(url, {"warehouse": "invalid"}).status_code, 400)
+
+    def test_stock_adjustment_options_are_company_scoped(self):
+        other_company = Company.objects.create(name="Other Company", email="other@example.com")
+        other_product = Product.objects.create(
+            company=other_company, product_name="Other Product", product_type="product"
+        )
+        url = f"/api/finance/inventory/adjustments/products/{other_product.id}/options/"
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
 
     def test_inventory_list_and_kpi(self):
         # KPI Card View

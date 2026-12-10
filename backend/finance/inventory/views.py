@@ -16,6 +16,7 @@ from django.db.models import (
     DecimalField,
 )
 from django.db.models.functions import Coalesce
+from django.shortcuts import get_object_or_404
 
 from django_filters import rest_framework as df_filters
 from django_filters.rest_framework import DjangoFilterBackend
@@ -34,11 +35,15 @@ from drf_spectacular.utils import (
 )
 
 from finance.product.models import Product, ProductBatch
+from finance.product.views import get_company_product_queryset
+from finance.warehouse.models import Warehouse
 from shared.pagination import CustomPagination
 
 from .models import StockAdjustment
 from .serializers import (
     InventoryListSerializer,
+    StockAdjustmentOptionsQuerySerializer,
+    StockAdjustmentOptionsSerializer,
     StockAdjustmentSerializer,
 )
 
@@ -544,6 +549,51 @@ class InventoryListView(generics.ListAPIView):
             "out_of_stock": out_of_stock,
             "total_inventory_value": total_inventory_value,
         })
+
+
+class StockAdjustmentOptionsView(generics.GenericAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = StockAdjustmentOptionsSerializer
+
+    @extend_schema(
+        summary="Get Warehouse and Batch Options for a Stock Adjustment",
+        description=(
+            "Returns warehouses for the selected product. Pass a warehouse ID "
+            "to also list that product's active batches in the warehouse."
+        ),
+        parameters=[StockAdjustmentOptionsQuerySerializer],
+        responses={200: StockAdjustmentOptionsSerializer},
+    )
+    def get(self, request, product_id):
+        params = StockAdjustmentOptionsQuerySerializer(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        warehouse_id = params.validated_data.get("warehouse")
+
+        products = get_company_product_queryset(request.user).filter(product_type="product")
+        product = get_object_or_404(products, pk=product_id)
+        batch_required = product.batches.exists()
+        warehouses = Warehouse.objects.filter(company_id=product.company_id)
+        batches = ProductBatch.objects.none()
+
+        if batch_required:
+            active_batches = product.batches.filter(
+                status="active",
+                warehouse__company_id=product.company_id,
+            )
+            warehouses = warehouses.filter(pk__in=active_batches.values("warehouse_id"))
+            if warehouse_id is not None:
+                batches = active_batches.filter(warehouse_id=warehouse_id).select_related(
+                    "product", "warehouse"
+                )
+        else:
+            warehouses = warehouses.filter(pk=product.warehouse_id)
+
+        serializer = self.get_serializer({
+            "warehouses": warehouses,
+            "batches": batches,
+            "batch_required": batch_required,
+        })
+        return Response(serializer.data)
 
 
 # ============================================================
