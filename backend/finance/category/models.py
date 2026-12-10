@@ -24,8 +24,9 @@ class Category(TimeStampedModel):
     )
 
     code = models.CharField(
-        max_length=50
-    )
+    max_length=50,
+    blank=True
+)
 
     category_name = models.CharField(
         max_length=150

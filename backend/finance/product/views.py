@@ -38,22 +38,87 @@ from shared.pagination import CustomPagination
 
 
 class ProductFilter(df_filters.FilterSet):
-    warehouse = df_filters.NumberFilter(method="filter_warehouse")
+
+    warehouse = df_filters.NumberFilter(
+        method="filter_warehouse"
+    )
+
+    batch = df_filters.NumberFilter(
+        method="filter_batch"
+    )
+
+    batch_number = df_filters.CharFilter(
+        method="filter_batch_number"
+    )
+
+    batch_status = df_filters.CharFilter(
+        method="filter_batch_status"
+    )
 
     class Meta:
         model = Product
-        fields = ["product_type", "category", "warehouse", "unit"]
+        fields = [
+            "product_type",
+            "category",
+            "warehouse",
+            "unit",
+            "batch",
+            "batch_number",
+            "batch_status",
+        ]
 
     def filter_warehouse(self, queryset, name, value):
+
         if value is None:
             return queryset
+
         batch_product_ids = ProductBatch.objects.filter(
             warehouse_id=value
         ).values("product_id")
+
         return queryset.filter(
-            Q(warehouse_id=value) | Q(id__in=batch_product_ids)
+            Q(warehouse_id=value) |
+            Q(id__in=batch_product_ids)
         )
 
+    def filter_batch(self, queryset, name, value):
+
+        if value is None:
+            return queryset
+
+        batch_product_ids = ProductBatch.objects.filter(
+            id=value
+        ).values("product_id")
+
+        return queryset.filter(
+            id__in=batch_product_ids
+        )
+
+    def filter_batch_number(self, queryset, name, value):
+
+        if not value:
+            return queryset
+
+        batch_product_ids = ProductBatch.objects.filter(
+            batch_number__icontains=value
+        ).values("product_id")
+
+        return queryset.filter(
+            id__in=batch_product_ids
+        )
+
+    def filter_batch_status(self, queryset, name, value):
+
+        if not value:
+            return queryset
+
+        batch_product_ids = ProductBatch.objects.filter(
+            status__iexact=value.strip()
+        ).values("product_id")
+
+        return queryset.filter(
+            id__in=batch_product_ids
+        )
 
 def get_company_product_queryset(user, company_id=None):
 
@@ -386,6 +451,26 @@ class ProductListCreateView(generics.ListCreateAPIView):
                     "low_stock",
                     "out_of_stock",
                 ],
+            ),
+
+            OpenApiParameter(
+                name="batch",
+                type=OpenApiTypes.INT,
+                location=OpenApiParameter.QUERY,
+                description="Filter products by batch ID."
+            ),
+            OpenApiParameter(
+                name="batch_number",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                description="Filter products by batch number (partial match)."
+            ),
+            OpenApiParameter(
+                name="batch_status",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                description="Filter products by batch status.",
+                enum=["active", "closed", "expired"]
             ),
         ],
         responses={

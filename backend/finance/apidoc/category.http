@@ -12,7 +12,6 @@ Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-    "code": "CAT002",
     "category_name": "abc",
     "parent_category": null,
     "category_type": "service",
