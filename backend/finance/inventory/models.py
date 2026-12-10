@@ -3,7 +3,7 @@ from django.conf import settings
 from django.utils import timezone
 from shared.models import TimeStampedModel
 from finance.product.models import ProductBatch
-
+from decimal import Decimal
 class StockAdjustment(TimeStampedModel):
 
     ADJUSTMENT_TYPE_CHOICES = (
@@ -64,16 +64,28 @@ class StockAdjustment(TimeStampedModel):
         related_name="stock_adjustments"
     )
 
-    current_available_qty = models.IntegerField(default=0)
-    adjusted_stock = models.IntegerField(default=0)
-
-    adjustment_type = models.CharField(
-        max_length=50,
-        choices=ADJUSTMENT_TYPE_CHOICES,
-        default="add_stock"
+    current_available_qty = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00")
     )
 
-    adjustment_quantity = models.IntegerField(default=1)
+    adjusted_stock = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00")
+    )
+
+    adjustment_quantity = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("1.00")
+    )
+    adjustment_type = models.CharField(
+    max_length=30,
+    choices=ADJUSTMENT_TYPE_CHOICES,
+    default="add_stock"
+)
 
     reason = models.CharField(
         max_length=150,
@@ -113,34 +125,16 @@ class StockAdjustment(TimeStampedModel):
     )
 
     def save(self, *args, **kwargs):
+
         if not self.code or not str(self.code).strip():
             from .utils import generate_next_adjustment_code
             self.code = generate_next_adjustment_code(self.company)
 
-        adj_type_lower = str(self.adjustment_type).lower().strip()
+        if self.product and not self.sku:
+            self.sku = self.product.sku or ""
 
-        if self.pk is None:
-            if self.product:
-                if not self.sku:
-                    self.sku = self.product.sku or ""
-                self.current_available_qty = self.product.current_stock
-
-                if adj_type_lower in ["add_stock", "addition", "increase", "add stock"]:
-                    self.product.current_stock += self.adjustment_quantity
-                elif adj_type_lower in ["reduce_stock", "remove_stock", "subtraction", "decrease", "reduce stock", "remove stock"]:
-                    self.product.current_stock -= self.adjustment_quantity
-                elif adj_type_lower in ["set_exact_quantity", "set_exact", "set exact quantity"]:
-                    self.product.current_stock = self.adjustment_quantity
-
-                self.product.save(update_fields=["current_stock", "updated_at"])
-                self.adjusted_stock = self.product.current_stock
-        else:
-            if adj_type_lower in ["add_stock", "addition", "increase", "add stock"]:
-                self.adjusted_stock = self.current_available_qty + self.adjustment_quantity
-            elif adj_type_lower in ["reduce_stock", "remove_stock", "subtraction", "decrease", "reduce stock", "remove stock"]:
-                self.adjusted_stock = max(0, self.current_available_qty - self.adjustment_quantity)
-            elif adj_type_lower in ["set_exact_quantity", "set_exact", "set exact quantity"]:
-                self.adjusted_stock = self.adjustment_quantity
+        # Do not modify product or batch stock here.
+        # Stock changes are handled transactionally in the view.
 
         super().save(*args, **kwargs)
 

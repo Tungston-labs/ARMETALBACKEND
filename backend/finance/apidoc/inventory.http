@@ -13,7 +13,7 @@ Content-Type: application/json
 
 ###
 
-@authToken = Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoiYWNjZXNzIiwiZXhwIjoxNzk2NzMxNDQ0LCJpYXQiOjE3OTY3MDI2NDQsImp0aSI6ImFhMDUyNDQ1ZjhlMTRhZjNiMGE5Y2E5YjRhMWUwYzI2IiwidXNlcl9pZCI6MiwiaXNfc3VwZXJhZG1pbiI6ZmFsc2UsImlzX2hyX2FkbWluIjp0cnVlLCJpc19lbXBsb3llZSI6ZmFsc2UsImlzX2hyIjpmYWxzZX0.AVhLbTwvSBiGno83T_LwvYqVmC5wYLR0S0RWYD7DD-8
+@authToken = Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoiYWNjZXNzIiwiZXhwIjoxNzk2ODI5OTc3LCJpYXQiOjE3OTY4MDExNzcsImp0aSI6IjNhZWFlZjE5ZWFkYjQwYWNiZjhlMWRmZjE2MmRiODBhIiwidXNlcl9pZCI6MiwiaXNfc3VwZXJhZG1pbiI6ZmFsc2UsImlzX2hyX2FkbWluIjp0cnVlLCJpc19lbXBsb3llZSI6ZmFsc2UsImlzX2hyIjpmYWxzZX0.t7jIwCNpgGUCG6DmxBS7_YkV6jrj3IBMn0lyLj9ghIs
 
 
 # ------------------------------------------------------------------------------
@@ -65,14 +65,15 @@ Authorization: {{authToken}}
 Content-Type: application/json
 
 {
-  "product": 1,
+  "product": 6,
+  "batch": 3,
   "warehouse": 1,
-  "adjustment_type": "subtraction",
-  "adjustment_quantity": 5,
-  "reason": "damaged",
-  "reference_document": "DMG-LOG-102",
-  "adjustment_date": "2026-09-09",
-  "note": "Damaged during transport."
+  "adjustment_type": "addition",
+  "adjustment_quantity": "25.00",
+  "reason": "inventory_count",
+  "reference_document": "INV-COUNT-2026",
+  "adjustment_date": "2026-12-09",
+  "note": "Stock recount adjustment."
 }
 
 
