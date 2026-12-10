@@ -14,7 +14,7 @@ Content-Type: application/json
 ###
 
 # Set variable for JWT access token
-@authToken = Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoiYWNjZXNzIiwiZXhwIjoxNzk2NzMxNDQ0LCJpYXQiOjE3OTY3MDI2NDQsImp0aSI6ImFhMDUyNDQ1ZjhlMTRhZjNiMGE5Y2E5YjRhMWUwYzI2IiwidXNlcl9pZCI6MiwiaXNfc3VwZXJhZG1pbiI6ZmFsc2UsImlzX2hyX2FkbWluIjp0cnVlLCJpc19lbXBsb3llZSI6ZmFsc2UsImlzX2hyIjpmYWxzZX0.AVhLbTwvSBiGno83T_LwvYqVmC5wYLR0S0RWYD7DD-8
+@authToken = Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoiYWNjZXNzIiwiZXhwIjoxNzk2ODI5OTc3LCJpYXQiOjE3OTY4MDExNzcsImp0aSI6IjNhZWFlZjE5ZWFkYjQwYWNiZjhlMWRmZjE2MmRiODBhIiwidXNlcl9pZCI6MiwiaXNfc3VwZXJhZG1pbiI6ZmFsc2UsImlzX2hyX2FkbWluIjp0cnVlLCJpc19lbXBsb3llZSI6ZmFsc2UsImlzX2hyIjpmYWxzZX0.t7jIwCNpgGUCG6DmxBS7_YkV6jrj3IBMn0lyLj9ghIs
 
 
 # ------------------------------------------------------------------------------
@@ -167,3 +167,31 @@ Content-Type: application/json
 ### Delete a product by ID
 DELETE http://127.0.0.1:8000/api/finance/product/1/
 Authorization: {{authToken}}
+
+
+# ------------------------------------------------------------------------------
+# update product batches
+# ------------------------------------------------------------------------------
+### Update product batch details (PATCH)
+PATCH http://127.0.0.1:8000/api/finance/product/6/
+Authorization: {{authToken}}
+Content-Type: application/json
+
+{
+  "product_name": "Cisco Router",
+  "brand": "Cisco",
+  "batches": [
+    {
+      "batch_number": "BATCH003",
+      "warehouse": 1,
+      "cost_price": "120.00",
+      "selling_price": "180.00",
+      "opening_stock_qty": "15.00",
+      "expiry_date": null
+    }
+  ]
+}
+
+
+
+
