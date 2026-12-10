@@ -15,6 +15,11 @@ class CategorySerializer(serializers.ModelSerializer):
         read_only=True
     )
 
+    code = serializers.CharField(
+    required=False,
+    read_only=True
+)
+
     created_by_name = serializers.CharField(
         source="created_by.username",
         read_only=True
@@ -57,6 +62,16 @@ class CategorySerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def create(self, validated_data):
+        request = self.context.get("request")
+
+        if not validated_data.get("code"):
+            validated_data["code"] = generate_next_category_code(
+                validated_data["company"]
+            )
+
+        return super().create(validated_data)
 
     def validate_code(self, value):
         request = self.context.get("request")
