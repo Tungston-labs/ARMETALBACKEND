@@ -3,8 +3,8 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
-from finance.product.models import Product, ProductBatch
-from finance.product.serializers import ProductSerializer
+from finance.product.serializers import ProductBatchSerializer, ProductSerializer
+from finance.warehouse.models import Warehouse
 
 from .models import StockAdjustment
 
@@ -87,6 +87,22 @@ class InventoryListSerializer(ProductSerializer):
             "inventory_value",
             "updated_at",
         ]
+
+
+class StockAdjustmentWarehouseSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Warehouse
+        fields = ("id", "code", "warehouse_name")
+
+
+class StockAdjustmentOptionsQuerySerializer(serializers.Serializer):
+    warehouse = serializers.IntegerField(min_value=1, required=False)
+
+
+class StockAdjustmentOptionsSerializer(serializers.Serializer):
+    warehouses = StockAdjustmentWarehouseSerializer(many=True, read_only=True)
+    batches = ProductBatchSerializer(many=True, read_only=True)
+    batch_required = serializers.BooleanField(read_only=True)
 
 
 # ============================================================
