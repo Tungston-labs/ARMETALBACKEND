@@ -8,7 +8,8 @@ from .views import (
     PurchaseOrderDashboardView,
     VendorDropdownView,
     WarehouseDropdownView,
-    ProductDropdownView,
+    ProductDropdownView,PurchaseItemListView,
+    PurchaseItemStockUpdateView,
 )
 
 urlpatterns = [
@@ -50,5 +51,17 @@ urlpatterns = [
         "dropdowns/products/",
         ProductDropdownView.as_view(),
         name="purchase-order-products",
+    ),
+
+    path(
+        "items/",
+        PurchaseItemListView.as_view(),
+        name="purchase-item-list",
+    ),
+
+    path(
+        "items/<int:pk>/stock-update/",
+        PurchaseItemStockUpdateView.as_view(),
+        name="purchase-item-stock-update",
     ),
 ]

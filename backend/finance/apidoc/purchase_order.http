@@ -4,7 +4,7 @@
 # ==============================================================================
 
 @baseUrl = http://127.0.0.1:8000
-@authToken = Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoiYWNjZXNzIiwiZXhwIjoxNzkxNTQ2OTMyLCJpYXQiOjE3OTE1MTgxMzIsImp0aSI6IjE3MjgwM2Q5ZWVhOTRiOWI5YzhiYWZkYTJkZmVmOGNjIiwidXNlcl9pZCI6MiwiaXNfc3VwZXJhZG1pbiI6ZmFsc2UsImlzX2hyX2FkbWluIjp0cnVlLCJpc19lbXBsb3llZSI6ZmFsc2UsImlzX2hyIjpmYWxzZX0.3D0VmTAbuxXf8Tgn5v9CYuzXcuvPcwC07ex4a_69mx8
+@authToken = Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoiYWNjZXNzIiwiZXhwIjoxNzk2OTg5ODAzLCJpYXQiOjE3OTY5NjEwMDMsImp0aSI6IjBkMGUxMzAwYThkMDQxMTFiNTRiYmJiYmM3YjdlZDdmIiwidXNlcl9pZCI6MiwiaXNfc3VwZXJhZG1pbiI6ZmFsc2UsImlzX2hyX2FkbWluIjp0cnVlLCJpc19lbXBsb3llZSI6ZmFsc2UsImlzX2hyIjpmYWxzZX0.0f5_ulTD98g_Z2AKTPpKIwThab1N2kuqSH7PmoDD-Q0
 
 
 
@@ -33,36 +33,58 @@ Authorization: {{authToken}}
 Content-Type: application/json
 
 {
-    "vendor": 1,
-    "pr_reference": "PR-2026-001",
-    "order_date": "2026-09-29",
-    "expected_delivery_date": "2026-10-10",
-    "payment_terms": "30 days",
-    "status": "pending",
-    "warehouse": 1,
-    "shipping_method": "road",
-    "discount": "100.00",
-    "round_off": "0.00",
-    "notes": "Urgent purchase order",
-    "items": [
-        {
-            "product": 1,
-            "description": "Network Cable",
-            "quantity": "100.00",
-            "hs_code": "854449",
-            "rate": "25.00",
-            "vat_percentage": "5.00"
-        },
-        {
-            "product": 2,
-            "description": "Network Switch",
-            "quantity": "5.00",
-            "hs_code": "851762",
-            "rate": "2000.00",
-            "vat_percentage": "15.00"
-        }
-    ]
+  "vendor": 1,
+  "pr_reference": "",
+  "order_date": "2026-12-11",
+  "expected_delivery_date": "2026-12-20",
+  "payment_terms": "30 days",
+  "shipping_method": "road",
+  "discount": "100.00",
+  "round_off": "0.00",
+  "notes": "Purchase of networking equipment",
+  "items": [
+    {
+      "item_name": "Cisco Router",
+      "description": "Cisco enterprise router",
+      "quantity": "10.00",
+      "hs_code": "85176290",
+      "rate": "100.00",
+      "vat_percentage": "15.00"
+    }
+  ]
 }
+
+# {
+#     "vendor": 1,
+#     "pr_reference": "PR-2026-001",
+#     "order_date": "2026-09-29",
+#     "expected_delivery_date": "2026-10-10",
+#     "payment_terms": "30 days",
+#     "status": "pending",
+#     "warehouse": 1,
+#     "shipping_method": "road",
+#     "discount": "100.00",
+#     "round_off": "0.00",
+#     "notes": "Urgent purchase order",
+#     "items": [
+#         {
+#             "product": 1,
+#             "description": "Network Cable",
+#             "quantity": "100.00",
+#             "hs_code": "854449",
+#             "rate": "25.00",
+#             "vat_percentage": "5.00"
+#         },
+#         {
+#             "product": 2,
+#             "description": "Network Switch",
+#             "quantity": "5.00",
+#             "hs_code": "851762",
+#             "rate": "2000.00",
+#             "vat_percentage": "15.00"
+#         }
+#     ]
+# }
 
 
 # ------------------------------------------------------------------------------
@@ -322,7 +344,40 @@ Content-Type: application/json
 DELETE {{baseUrl}}/api/finance/purchase-order/4/
 Authorization: {{authToken}}
 
-###
+### 7. list purchase items
+
+GET http://127.0.0.1:8000/api/finance/purchase-order/items/
+Authorization: {{authToken}}
+###serach by name
+GET http://127.0.0.1:8000/api/finance/purchase-order/items/?search=Cisco?stock_status=in_stock?date_from=2026-12-01&date_to=2026-12-31
+Authorization: {{authToken}}
+
+###update stock
+
+POST http://127.0.0.1:8000/api/finance/purchase-order/items/1/stock-update/
+Authorization: {{authToken}}
+Content-Type: application/json
+
+{
+  "adjustment_type": "in",
+  "quantity": "50.00",
+  "reorder_level": "10.00",
+  "reason": "Opening stock update through stock count"
+}
+
+
+### stock adjustment
+
+POST http://127.0.0.1:8000/api/finance/purchase-order/items/1/stock-update/
+Authorization: {{authToken}}
+Content-Type: application/json
+
+{
+  "adjustment_type": "out",
+  "quantity": "5.00",
+  "reorder_level": "10.00",
+  "reason": "Damaged items removed from inventory"
+}
 
 # ==============================================================================
 # END OF PURCHASE ORDER API DOCUMENTATION

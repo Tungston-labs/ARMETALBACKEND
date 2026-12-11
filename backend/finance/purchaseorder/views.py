@@ -43,11 +43,10 @@ class PurchaseOrderCreateListView(generics.ListCreateAPIView):
             )
             .select_related(
                 "vendor",
-                "warehouse",
                 "created_by",
             )
             .prefetch_related(
-                "items__product"
+                "items"
             )
         )
 
@@ -308,3 +307,313 @@ class PurchaseOrderDetailView(
             status=status.HTTP_200_OK,
         )
 
+# -----------------------purchase items stock adjustments----
+
+from decimal import Decimal
+
+from django.db import transaction
+from django.db.models import Q
+from django.utils.dateparse import parse_date
+
+from rest_framework import generics, status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework.exceptions import ValidationError
+
+from .models import PurchaseItem, PurchaseStockAdjustment
+
+from .serializers import (
+    PurchaseItemListSerializer,
+    PurchaseStockAdjustmentSerializer,
+)
+
+from shared.pagination import CustomPagination
+
+# --------------------------------------------------
+# PURCHASE ITEM LIST API
+# --------------------------------------------------
+
+class PurchaseItemListView(generics.ListAPIView):
+
+    serializer_class = PurchaseItemListSerializer
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
+
+    def get_queryset(self):
+
+        company = self.request.user.company
+
+        # Never expose other companies' items.
+        if not company:
+            return PurchaseItem.objects.none()
+
+        queryset = PurchaseItem.objects.filter(
+            company=company
+        ).order_by("-created_at")
+
+        # ------------------------------------------
+        # SEARCH BY ITEM NAME / DESCRIPTION / HS CODE
+        # ------------------------------------------
+
+        search = self.request.query_params.get("search")
+
+        if search:
+            queryset = queryset.filter(
+                Q(item_name__icontains=search)
+                | Q(description__icontains=search)
+                | Q(hs_code__icontains=search)
+            )
+
+        # ------------------------------------------
+        # FILTER BY STOCK STATUS
+        # ------------------------------------------
+
+        stock_status = self.request.query_params.get(
+            "stock_status"
+        )
+
+        if stock_status:
+
+            if stock_status == "out_of_stock":
+
+                queryset = queryset.filter(
+                    current_stock__lte=0
+                )
+
+            elif stock_status == "low_stock":
+
+                queryset = queryset.filter(
+                    current_stock__gt=0,
+                    current_stock__lte=F("reorder_level")
+                )
+
+            elif stock_status == "in_stock":
+
+                queryset = queryset.filter(
+                    current_stock__gt=F("reorder_level")
+                )
+
+            else:
+                raise ValidationError({
+                    "stock_status": (
+                        "Use out_of_stock, low_stock or in_stock."
+                    )
+                })
+
+        # ------------------------------------------
+        # FILTER BY ACTIVE / INACTIVE
+        # ------------------------------------------
+
+        is_active = self.request.query_params.get("is_active")
+
+        if is_active is not None:
+
+            if is_active.lower() in ["true", "1"]:
+                queryset = queryset.filter(is_active=True)
+
+            elif is_active.lower() in ["false", "0"]:
+                queryset = queryset.filter(is_active=False)
+
+            else:
+                raise ValidationError({
+                    "is_active": "Use true or false."
+                })
+
+        # ------------------------------------------
+        # FILTER BY ITEM CREATION DATE
+        # ------------------------------------------
+
+        date_from = self.request.query_params.get("date_from")
+        date_to = self.request.query_params.get("date_to")
+
+        parsed_from = None
+        parsed_to = None
+
+        if date_from:
+
+            parsed_from = parse_date(date_from)
+
+            if not parsed_from:
+                raise ValidationError({
+                    "date_from": "Use YYYY-MM-DD format."
+                })
+
+            queryset = queryset.filter(
+                created_at__date__gte=parsed_from
+            )
+
+        if date_to:
+
+            parsed_to = parse_date(date_to)
+
+            if not parsed_to:
+                raise ValidationError({
+                    "date_to": "Use YYYY-MM-DD format."
+                })
+
+            queryset = queryset.filter(
+                created_at__date__lte=parsed_to
+            )
+
+        if parsed_from and parsed_to and parsed_from > parsed_to:
+            raise ValidationError({
+                "date_range": "date_from cannot be after date_to."
+            })
+
+        return queryset
+
+
+# --------------------------------------------------
+# PURCHASE ITEM STOCK UPDATE API
+# --------------------------------------------------
+
+class PurchaseItemStockUpdateView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+
+        company = request.user.company
+
+        if not company:
+            return Response(
+                {
+                    "detail": "User is not associated with a company."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        try:
+
+            with transaction.atomic():
+
+                # Lock the item row to prevent concurrent
+                # stock updates from overwriting each other.
+                purchase_item = (
+                    PurchaseItem.objects
+                    .select_for_update()
+                    .get(
+                        pk=pk,
+                        company=company
+                    )
+                )
+
+                # --------------------------------------
+                # VALIDATE REQUEST DATA
+                # --------------------------------------
+
+                serializer = PurchaseStockAdjustmentSerializer(
+                    data=request.data
+                )
+
+                serializer.is_valid(raise_exception=True)
+
+                validated_data = serializer.validated_data
+
+                adjustment_type = validated_data["adjustment_type"]
+                quantity = validated_data["quantity"]
+
+                # If not supplied, retain existing reorder level.
+                reorder_level = validated_data.get(
+                    "reorder_level",
+                    purchase_item.reorder_level
+                )
+
+                previous_stock = purchase_item.current_stock
+
+                # --------------------------------------
+                # CALCULATE NEW STOCK
+                # --------------------------------------
+
+                if adjustment_type == PurchaseStockAdjustment.STOCK_IN:
+
+                    new_stock = previous_stock + quantity
+
+                elif adjustment_type == PurchaseStockAdjustment.STOCK_OUT:
+
+                    if quantity > previous_stock:
+                        return Response(
+                            {
+                                "quantity": (
+                                    f"Insufficient stock. "
+                                    f"Available stock is {previous_stock}."
+                                )
+                            },
+                            status=status.HTTP_400_BAD_REQUEST
+                        )
+
+                    new_stock = previous_stock - quantity
+
+                else:
+
+                    return Response(
+                        {
+                            "adjustment_type": "Invalid adjustment type."
+                        },
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
+                # --------------------------------------
+                # UPDATE PURCHASE ITEM
+                # --------------------------------------
+
+                purchase_item.current_stock = new_stock
+                purchase_item.reorder_level = reorder_level
+
+                purchase_item.save(
+                    update_fields=[
+                        "current_stock",
+                        "reorder_level",
+                        "updated_at",
+                    ]
+                )
+
+                # --------------------------------------
+                # CREATE STOCK ADJUSTMENT HISTORY
+                # --------------------------------------
+
+                adjustment = serializer.save(
+                    purchase_item=purchase_item,
+                    previous_stock=previous_stock,
+                    new_stock=new_stock,
+                    created_by=request.user
+                )
+
+                # --------------------------------------
+                # RESPONSE
+                # --------------------------------------
+
+                return Response(
+                    {
+                        "message": "Stock updated successfully.",
+
+                        "item": {
+                            "id": purchase_item.id,
+                            "item_name": purchase_item.item_name,
+                            "current_stock": str(
+                                purchase_item.current_stock
+                            ),
+                            "reorder_level": str(
+                                purchase_item.reorder_level
+                            ),
+                            "stock_status": purchase_item.stock_status,
+                        },
+
+                        "adjustment": (
+                            PurchaseStockAdjustmentSerializer(
+                                adjustment
+                            ).data
+                        )
+                    },
+                    status=status.HTTP_200_OK
+                )
+
+        except PurchaseItem.DoesNotExist:
+
+            return Response(
+                {
+                    "detail": "Purchase item not found."
+                },
+                status=status.HTTP_404_NOT_FOUND
+            )

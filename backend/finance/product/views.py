@@ -33,9 +33,7 @@ from .serializers import (
     ProductBatchSerializer,
 )
 from .utils import sync_product_stock_from_batches
-
 from shared.pagination import CustomPagination
-
 
 class ProductFilter(df_filters.FilterSet):
 

@@ -5,13 +5,15 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from rest_framework import serializers
 
-from .models import PurchaseOrder, PurchaseOrderItem
+from .models import (
+    PurchaseOrder,
+    PurchaseOrderItem,
+    PurchaseItem,
+)
 
 from finance.vendor.models import Vendor
 from finance.warehouse.models import Warehouse
 from finance.product.models import Product
-
-
 MONEY = Decimal("0.01")
 
 def get_response_results(response):
@@ -30,17 +32,12 @@ def money(value):
 
 class PurchaseOrderItemCreateSerializer(serializers.ModelSerializer):
 
-    product_name = serializers.CharField(
-        source="product.product_name",
-        read_only=True,
-    )
-
     class Meta:
         model = PurchaseOrderItem
+
         fields = [
             "id",
-            "product",
-            "product_name",
+            "item_name",
             "description",
             "quantity",
             "hs_code",
@@ -49,27 +46,22 @@ class PurchaseOrderItemCreateSerializer(serializers.ModelSerializer):
             "vat_amount",
             "amount",
         ]
+
         read_only_fields = [
             "id",
-            "product_name",
             "vat_amount",
             "amount",
         ]
 
-    def validate_product(self, product):
-        request = self.context.get("request")
+    def validate_item_name(self, value):
+        value = value.strip()
 
-        if request and product.company_id != request.user.company_id:
+        if not value:
             raise serializers.ValidationError(
-                "Invalid product for this company."
+                "Item name is required."
             )
 
-        if product.status != "active":
-            raise serializers.ValidationError(
-                "Inactive products cannot be added."
-            )
-
-        return product
+        return value
 
     def validate_quantity(self, value):
         if value <= 0:
@@ -127,7 +119,6 @@ class PurchaseOrderCreateSerializer(serializers.ModelSerializer):
             "status",
             "receipt_status",
             "bill_status",
-            "warehouse",
             "shipping_method",
             "subtotal",
             "total_vat",
@@ -253,7 +244,8 @@ class PurchaseOrderCreateSerializer(serializers.ModelSerializer):
         total_vat = Decimal("0.00")
 
         for item_data in items_data:
-            product = item_data["product"]
+
+            item_name = item_data["item_name"].strip()
 
             quantity = item_data["quantity"]
             rate = item_data["rate"]
@@ -275,17 +267,29 @@ class PurchaseOrderCreateSerializer(serializers.ModelSerializer):
                 line_subtotal + vat_amount
             )
 
-            description = item_data.get("description") or (
-                product.description or product.product_name
-            )
+            description = item_data.get("description", "")
+            hs_code = item_data.get("hs_code", "")
 
-            hs_code = item_data.get("hs_code") or (
-                product.hsn_sac_code
-            )
+            # Find existing item or create a new one.
+            purchase_item = PurchaseItem.objects.filter(
+                company=purchase_order.company,
+                item_name__iexact=item_name,
+            ).first()
 
+            if not purchase_item:
+                purchase_item = PurchaseItem.objects.create(
+                    company=purchase_order.company,
+                    item_name=item_name,
+                    description=description,
+                    hs_code=hs_code,
+                )
+
+            # Save the PO item exactly as before,
+            # additionally linking the PurchaseItem.
             PurchaseOrderItem.objects.create(
                 purchase_order=purchase_order,
-                product=product,
+                purchase_item=purchase_item,
+                item_name=item_name,
                 description=description,
                 quantity=quantity,
                 hs_code=hs_code,
@@ -415,10 +419,6 @@ class PurchaseOrderListSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
-    warehouse_name = serializers.CharField(
-        source="warehouse.warehouse_name",
-        read_only=True,
-    )
 
     created_by_name = serializers.SerializerMethodField()
     created_by_role = serializers.SerializerMethodField()
@@ -438,8 +438,6 @@ class PurchaseOrderListSerializer(serializers.ModelSerializer):
             "status",
             "receipt_status",
             "bill_status",
-            "warehouse",
-            "warehouse_name",
             "linked_bill",
             "created_by",
             "created_by_name",
@@ -538,3 +536,99 @@ class ProductDropdownSerializer(serializers.ModelSerializer):
             "description",
         ]
 
+from rest_framework import serializers
+
+from .models import PurchaseItem, PurchaseStockAdjustment
+
+
+from rest_framework import serializers
+
+from .models import PurchaseItem, PurchaseStockAdjustment
+
+
+class PurchaseItemListSerializer(serializers.ModelSerializer):
+
+    stock_status = serializers.CharField(read_only=True)
+
+    company_name = serializers.CharField(
+        source="company.name",
+        read_only=True
+    )
+
+    class Meta:
+        model = PurchaseItem
+        fields = [
+            "id",
+            "company",
+            "company_name",
+            "item_name",
+            "description",
+            "hs_code",
+            "unit",
+            "current_stock",
+            "reorder_level",
+            "stock_status",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class PurchaseStockAdjustmentSerializer(serializers.ModelSerializer):
+
+    # Optional reorder level supplied during a stock update.
+    # This is not a field in PurchaseStockAdjustment itself.
+    reorder_level = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        write_only=True
+    )
+
+    class Meta:
+        model = PurchaseStockAdjustment
+
+        fields = [
+            "id",
+            "purchase_item",
+            "adjustment_type",
+            "quantity",
+            "previous_stock",
+            "new_stock",
+            "reason",
+            "adjustment_date",
+            "reorder_level",
+            "created_by",
+            "created_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "purchase_item",
+            "previous_stock",
+            "new_stock",
+            "created_by",
+            "created_at",
+        ]
+
+    def validate_quantity(self, value):
+        if value <= 0:
+            raise serializers.ValidationError(
+                "Quantity must be greater than zero."
+            )
+        return value
+
+    def validate_reason(self, value):
+        if not value or not value.strip():
+            raise serializers.ValidationError(
+                "Reason is required."
+            )
+        return value.strip()
+
+    def create(self, validated_data):
+        # Remove reorder_level because it belongs to PurchaseItem,
+        # not PurchaseStockAdjustment.
+        validated_data.pop("reorder_level", None)
+
+        return super().create(validated_data)

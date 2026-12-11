@@ -1,7 +1,7 @@
 # purchase_order/models.py
 
 from decimal import Decimal
-
+from django.conf import settings
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
@@ -101,11 +101,6 @@ class PurchaseOrder(TimeStampedModel):
         default="pending",
     )
 
-    warehouse = models.ForeignKey(
-        "warehouse.Warehouse",
-        on_delete=models.PROTECT,
-        related_name="purchase_orders",
-    )
 
     shipping_method = models.CharField(
         max_length=30,
@@ -170,6 +165,130 @@ class PurchaseOrder(TimeStampedModel):
         return self.po_number
 
 
+from decimal import Decimal
+
+from django.db import models
+from django.core.validators import MinValueValidator
+from django.utils import timezone
+
+
+class PurchaseItem(TimeStampedModel):
+    id = models.BigAutoField(primary_key=True)
+
+    company = models.ForeignKey(
+        "superadmin.Company",
+        on_delete=models.CASCADE,
+        related_name="purchase_items",
+    )
+
+    item_name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
+    hs_code = models.CharField(max_length=50, blank=True, default="")
+    unit = models.CharField(max_length=50, blank=True, default="")
+
+    current_stock = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+
+    reorder_level = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        db_table = "purchase_item"
+        ordering = ["item_name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "item_name"],
+                name="unique_purchase_item_per_company",
+            )
+        ]
+
+    @property
+    def stock_status(self):
+        if self.current_stock <= 0:
+            return "out_of_stock"
+
+        if self.current_stock <= self.reorder_level:
+            return "low_stock"
+
+        return "in_stock"
+
+    def __str__(self):
+        return self.item_name
+
+
+class PurchaseStockAdjustment(models.Model):
+
+    STOCK_IN = "in"
+    STOCK_OUT = "out"
+
+    ADJUSTMENT_CHOICES = [
+        (STOCK_IN, "Stock In"),
+        (STOCK_OUT, "Stock Out"),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+
+    purchase_item = models.ForeignKey(
+        PurchaseItem,
+        on_delete=models.CASCADE,
+        related_name="stock_adjustments",
+    )
+
+    adjustment_type = models.CharField(
+        max_length=10,
+        choices=ADJUSTMENT_CHOICES,
+    )
+
+    quantity = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+
+    previous_stock = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+    )
+
+    new_stock = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+    )
+
+    reason = models.TextField()
+
+    adjustment_date = models.DateField(default=timezone.localdate)
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="purchase_stock_adjustments",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "purchase_stock_adjustment"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return (
+            f"{self.purchase_item.item_name} - "
+            f"{self.adjustment_type} - {self.quantity}"
+        )
+    
 class PurchaseOrderItem(TimeStampedModel):
 
     id = models.BigAutoField(primary_key=True)
@@ -180,11 +299,9 @@ class PurchaseOrderItem(TimeStampedModel):
         related_name="items",
     )
 
-    product = models.ForeignKey(
-            "product.Product",
-            on_delete=models.PROTECT,
-            related_name="purchase_order_items"
-        )
+    item_name = models.CharField(
+        max_length=255,null=True,blank=True
+    )
 
     description = models.TextField(
         blank=True,
@@ -226,10 +343,18 @@ class PurchaseOrderItem(TimeStampedModel):
         decimal_places=2,
         default=Decimal("0.00"),
     )
+    purchase_item = models.ForeignKey(
+    PurchaseItem,
+    on_delete=models.SET_NULL,
+    null=True,
+    blank=True,
+    related_name="purchase_order_items",
+)
 
     class Meta:
         db_table = "purchase_order_item"
         ordering = ["id"]
 
     def __str__(self):
-        return f"{self.purchase_order.po_number} - {self.product}"
+        return f"{self.purchase_order.po_number} - {self.item_name}"
+    
